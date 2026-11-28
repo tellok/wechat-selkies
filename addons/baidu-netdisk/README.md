@@ -30,3 +30,5 @@ RDP 通过 xrdp 转发到只监听容器回环地址的 x11vnc。它复用 Selki
 - `cert.pem` 和 `key.pem`：RDP 的 TLS 证书和私钥，证书 SAN 应当与连接地址匹配。可用受设备信任的 CA；自签名证书应先核对其 SHA-256 指纹。
 
 然后运行 `docker compose -f compose.yaml -f compose.rdp.yaml up -d --build`。Windows App 添加远程电脑后，使用独立用户 `selkies-rdp` 登录。RDP 账户不提供 shell，且不共用网页密码。更换密码哈希或证书后重启此服务。此方案共享窗口和键鼠，不承诺音频、磁盘重定向或剪贴板与网页版相同。
+
+只在信任的隔离内网或 VPN 中使用免账号模式：显式设置 `RDP_REQUIRE_AUTH=false`。仍需 TLS 证书和私钥，但无需 `password.sha512`。能访问 RDP 端口的人都能操控桌面；客户端可能仍显示 xrdp 的会话选择页，直接选择 Selkies 并确认即可。默认仍启用独立账号认证。

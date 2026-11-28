@@ -5,23 +5,30 @@ if [ "${SELKIES_ENABLE_RDP:-false}" != true ]; then
 fi
 secrets=/run/selkies-rdp-secret
 authdir=/run/selkies-rdp
-user=selkies-rdp
-hash=$(<"$secrets/password.sha512")
-case "$hash" in
-    '$6$'*) ;;
-    *) echo 'RDP requires a SHA-512 crypt password hash' >&2; exit 1 ;;
+require_auth=${SELKIES_RDP_REQUIRE_AUTH:-true}
+case "$require_auth" in
+    true|false) ;;
+    *) echo 'SELKIES_RDP_REQUIRE_AUTH must be true or false' >&2; exit 1 ;;
 esac
-if ! id "$user" >/dev/null 2>&1; then
-    useradd -M -s /usr/sbin/nologin "$user"
+if [ "$require_auth" = true ]; then
+    user=selkies-rdp
+    hash=$(<"$secrets/password.sha512")
+    case "$hash" in
+        '$6$'*) ;;
+        *) echo 'RDP requires a SHA-512 crypt password hash' >&2; exit 1 ;;
+    esac
+    if ! id "$user" >/dev/null 2>&1; then
+        useradd -M -s /usr/sbin/nologin "$user"
+    fi
+    printf '%s:%s\n' "$user" "$hash" | chpasswd -e
+    unset hash
+    if ! grep -Fq 'pam_succeed_if.so user = selkies-rdp' /etc/pam.d/xrdp-sesman; then
+        sed -i '2i auth requisite pam_succeed_if.so user = selkies-rdp\naccount requisite pam_succeed_if.so user = selkies-rdp' /etc/pam.d/xrdp-sesman
+    fi
 fi
-printf '%s:%s\n' "$user" "$hash" | chpasswd -e
-unset hash
 install -d -m 0755 "$authdir" /run/xrdp /run/xrdp/sockdir
 install -m 0640 -o root -g xrdp "$secrets/key.pem" "$authdir/key.pem"
 install -m 0644 "$secrets/cert.pem" "$authdir/cert.pem"
-if ! grep -Fq 'pam_succeed_if.so user = selkies-rdp' /etc/pam.d/xrdp-sesman; then
-    sed -i '2i auth requisite pam_succeed_if.so user = selkies-rdp\naccount requisite pam_succeed_if.so user = selkies-rdp' /etc/pam.d/xrdp-sesman
-fi
 sed '/^\[Xorg\]/,$d' /etc/xrdp/xrdp.ini | sed \
     -e 's/^security_layer=.*/security_layer=tls/' \
     -e 's/^certificate=.*/certificate=\/run\/selkies-rdp\/cert.pem/' \
@@ -34,11 +41,15 @@ name=Selkies
 lib=libvnc.so
 ip=127.0.0.1
 port=5900
+CFG
+if [ "$require_auth" = true ]; then
+    cat >>"$authdir/xrdp.ini" <<'CFG'
 username=ask
 password=ask
 pamusername=same
 pampassword=same
 CFG
+fi
 supervise() {
     while :; do
         "$@" || true
@@ -51,6 +62,8 @@ supervise() {
     until runuser -u ubuntu -- xwininfo -display "$display" -root >/dev/null 2>&1; do sleep 1; done
     supervise runuser -u ubuntu -- x11vnc -display "$display" -localhost -rfbport 5900 -nopw -forever -shared -noxdamage -quiet
 ) &
-supervise /usr/sbin/xrdp-sesman --nodaemon &
+if [ "$require_auth" = true ]; then
+    supervise /usr/sbin/xrdp-sesman --nodaemon &
+fi
 supervise /usr/sbin/xrdp --nodaemon --config "$authdir/xrdp.ini" &
 exec /wechat-container-start "$@"
