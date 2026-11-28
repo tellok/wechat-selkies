@@ -9,6 +9,5 @@ services:
       - "${RDP_BIND_IP:-127.0.0.1}:${RDP_PORT:-3389}:3389"
     environment:
       SELKIES_ENABLE_RDP: "true"
-      SELKIES_RDP_REQUIRE_AUTH: "${RDP_REQUIRE_AUTH:-true}"
     volumes:
       - "${RDP_SECRET_DIR:-./rdp-secret}:/run/selkies-rdp-secret:ro"
