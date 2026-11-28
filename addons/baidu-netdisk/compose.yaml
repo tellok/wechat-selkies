@@ -17,6 +17,7 @@ services:
     environment:
       PUID: "${PUID:-1000}"
       PGID: "${PGID:-100}"
+      UMASK: "${UMASK:-0007}"
       PASSWORD: "${PASSWORD:?Set a desktop password in .env}"
       SELKIES_ENABLE_HTTPS: "true"
       SELKIES_ENABLE_BASIC_AUTH: "true"

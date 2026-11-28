@@ -47,3 +47,15 @@ binary directly from /opt/baidunetdisk bypasses the compatibility wrapper).
 When updating the Noble security build, update the package URL and SHA256
 together from the official Ubuntu package index. Keep the private workaround
 only while the affected Baidu/base combination still needs it.
+
+Baidu's desktop and protocol launcher uses the `UMASK` container
+environment option (three octal digits with optional leading zero, default `0007`; invalid values
+fall back to `0007`). In Compose set `UMASK` in `.env` before recreating
+the container. This mask applies to Baidu only.
+When requested with mode `0777` for directories or `0666` for files,
+Baidu downloads get permissions `0770` or `0660` with the default mask,
+using the existing `PUID`/`PGID`. A file Baidu explicitly creates as
+`0600` stays `0600`: umask can remove permission bits, not add them. Executable
+bits requested by the app are retained for the owner and group. Filesystem
+default ACLs and any explicit modes set by Baidu still apply; this does not
+chmod existing files or affect other desktop apps.

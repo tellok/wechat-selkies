@@ -1,6 +1,14 @@
 #!/bin/sh
 # Ubuntu 26.04's Glycin loader cannot create a nested Bubblewrap mount
 # namespace in this container. Use the supported Noble Pixbuf only for Baidu.
+# Keep the desktop's umask unchanged. Baidu mkdir(0777) and
+# open(O_CREAT, 0666) calls then produce group-writable, non-public downloads.
+download_umask=${UMASK:-0007}
+case "$download_umask" in
+    [0-7][0-7][0-7]|0[0-7][0-7][0-7]) ;;
+    *) echo "Invalid UMASK; using 0007." >&2; download_umask=0007 ;;
+esac
+umask "$download_umask" || umask 0007
 compat=/opt/baidunetdisk-gtk-compat
 if [ -n "$LD_LIBRARY_PATH" ]; then
     LD_LIBRARY_PATH="$compat:$LD_LIBRARY_PATH"
