@@ -1,6 +1,6 @@
 # 百度网盘桌面扩展（AMD64）
 
-在上游 WeChat Selkies 镜像上安装百度网盘、Chrome 和迅雷（默认启用），扩展独立维护，不改上游的 Dockerfile 或 CI。所需安装包在构建时从厂商下载并校验 SHA-256，不随仓库分发。本目录不保存账号、部署地址或用户数据。
+在上游 WeChat Selkies 镜像上安装百度网盘、Chrome、迅雷（默认启用）和同屏 RDP，扩展独立维护，不改上游的 Dockerfile 或 CI。所需安装包在构建时从厂商下载并校验 SHA-256，不随仓库分发。本目录不保存账号、部署地址或用户数据。
 
 ## 新部署或冒烟测试
 
@@ -22,13 +22,13 @@ xdg-mime default baidunetdisk.desktop x-scheme-handler/baiduyunguanjia
 
 本 fork 在默认分支 `master` 维护扩展。可用 `git fetch upstream` 后运行 `git merge upstream/master`，把上游历史合入并在本地处理冲突；不要重置或强推本分支。合并后，若要升级运行镜像，还要更新扩展 Dockerfile 的 `WECHAT_BASE` 到对应上游发布镜像的 digest。更新百度、Chrome 或迅雷时同步修改 URL 与 SHA-256。先用独立临时卷测试微信容器健康、浏览器启动、`baiduyunguanjia://` 唤起及下载目录写入，再替换现有实例。
 
-## 可选：用微软 Windows App 接入同一个桌面
+## 用微软 Windows App 接入同一个桌面
 
 RDP 通过 xrdp 转发到只监听容器回环地址的 x11vnc。它复用 Selkies 的 X11 会话，不会另开一个 Linux 桌面。网页版仍可连接。RDP 默认只绑定宿主机回环地址；需要手机直连时，仅设置为受信内网或 VPN 的地址，不对公网转发。VNC 端口不要发布。
 
-先运行 `docker compose build` 得到基础镜像。创建仅管理员可读的 `rdp-secret/`（权限 0700），准备：
+RDP 软件和同屏配置已内置，不用第二个镜像或覆盖配置。创建仅管理员可读的 `rdp-secret/`（权限 0700），准备：
 
 - `password.sha512`：用 `openssl passwd -6` 交互式生成独立密码的 SHA-512 crypt 哈希；只保存哈希，不要把明文放入 Compose。
 - `cert.pem` 和 `key.pem`：RDP 的 TLS 证书和私钥，证书 SAN 应当与连接地址匹配。可用受设备信任的 CA；自签名证书应先核对其 SHA-256 指纹。
 
-然后运行 `docker compose -f compose.yaml -f compose.rdp.yaml up -d --build`。Windows App 添加远程电脑后，使用独立用户 `selkies-rdp` 登录，可用 `RDP_USERNAME` 自定义。账号名不能与镜像已有账号重名。RDP 账户不提供 shell，且不共用网页密码。更换密码哈希或证书后重启此服务。此方案共享窗口和键鼠，不承诺音频、磁盘重定向或剪贴板与网页版相同。
+同一条 `docker compose up -d --build` 就能启动网页和 RDP。默认 `ENABLE_RDP=auto`，三个文件齐全才启动 RDP；没挂这些文件时仍可用网页版。设 `ENABLE_RDP=false` 可明确关闭，设为 `true` 则要求启动时提供这些文件。Windows App 添加远程电脑后，使用独立用户 `selkies-rdp` 登录，可用 `RDP_USERNAME` 自定义。账号名不能与镜像已有账号重名。RDP 账户不提供 shell，且不共用网页密码。更换密码哈希或证书后重启此服务。此方案共享窗口和键鼠，不承诺音频、磁盘重定向或剪贴板与网页版相同。

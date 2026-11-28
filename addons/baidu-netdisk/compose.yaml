@@ -13,6 +13,7 @@ services:
       - seccomp:./seccomp.json
     ports:
       - "${SELKIES_BIND_IP:-127.0.0.1}:${SELKIES_HTTPS_PORT:-3301}:3001"
+      - "${RDP_BIND_IP:-127.0.0.1}:${RDP_PORT:-3389}:3389"
     environment:
       PUID: "${PUID:-1000}"
       PGID: "${PGID:-100}"
@@ -21,7 +22,10 @@ services:
       SELKIES_ENABLE_BASIC_AUTH: "true"
       SELKIES_PELORUS: "false"
       ENABLE_WECHAT_AUTO_LOGIN: "false"
+      SELKIES_ENABLE_RDP: "${ENABLE_RDP:-auto}"
+      SELKIES_RDP_USERNAME: "${RDP_USERNAME:-selkies-rdp}"
     volumes:
+      - "${RDP_SECRET_DIR:-./rdp-secret}:/run/selkies-rdp-secret:ro"
       - "${CONFIG_DIR:-./config}:/config"
       - "${INBOX_DIR:-./inbox}:/mnt/inbox"
       - "${BACKUP_DIR:-./backup}:/mnt/backup"

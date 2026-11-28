@@ -1,2 +1,4 @@
 *
 !Dockerfile
+!rdp/
+!rdp/entrypoint.sh

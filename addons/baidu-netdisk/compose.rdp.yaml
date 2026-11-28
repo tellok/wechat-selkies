@@ -1,14 +1,2 @@
-services:
-  desktop:
-    image: wechat-selkies-baidu-rdp:local
-    build:
-      context: ./rdp
-      args:
-        BASE_IMAGE: wechat-selkies-baidu:local
-    ports:
-      - "${RDP_BIND_IP:-127.0.0.1}:${RDP_PORT:-3389}:3389"
-    environment:
-      SELKIES_ENABLE_RDP: "true"
-      SELKIES_RDP_USERNAME: "${RDP_USERNAME:-selkies-rdp}"
-    volumes:
-      - "${RDP_SECRET_DIR:-./rdp-secret}:/run/selkies-rdp-secret:ro"
+# Backward-compatible no-op: RDP is now included in compose.yaml.
+services: {}

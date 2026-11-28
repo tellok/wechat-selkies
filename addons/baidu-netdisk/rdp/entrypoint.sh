@@ -1,9 +1,16 @@
 #!/bin/bash
 set -eu
-if [ "${SELKIES_ENABLE_RDP:-false}" != true ]; then
-    exec /wechat-container-start "$@"
-fi
 secrets=/run/selkies-rdp-secret
+case "${SELKIES_ENABLE_RDP:-auto}" in
+    false) exec /wechat-container-start "$@" ;;
+    auto)
+        if [ ! -r "$secrets/password.sha512" ] || [ ! -r "$secrets/cert.pem" ] || [ ! -r "$secrets/key.pem" ]; then
+            exec /wechat-container-start "$@"
+        fi
+        ;;
+    true) ;;
+    *) echo 'SELKIES_ENABLE_RDP must be auto, true, or false' >&2; exit 1 ;;
+esac
 authdir=/run/selkies-rdp
 user=${SELKIES_RDP_USERNAME:-selkies-rdp}
 if ! [[ $user =~ ^[a-z_][a-z0-9_-]{0,30}$ ]]; then
