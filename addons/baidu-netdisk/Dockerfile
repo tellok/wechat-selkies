@@ -41,6 +41,8 @@ LABEL org.opencontainers.image.source="https://github.com/tellok/wechat-selkies"
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xrdp x11vnc && \
     rm -f /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/ssl/private/ssl-cert-snakeoil.key && \
     rm -rf /var/lib/apt/lists/*
+COPY container/set-web-auth.py /tmp/set-web-auth.py
+RUN python3 /tmp/set-web-auth.py && rm /tmp/set-web-auth.py && bash -n /wechat-container-start
 COPY rdp/entrypoint.sh /usr/local/sbin/selkies-rdp-entrypoint
 RUN chmod 0755 /usr/local/sbin/selkies-rdp-entrypoint
 EXPOSE 3389

@@ -2,3 +2,5 @@
 !Dockerfile
 !rdp/
 !rdp/entrypoint.sh
+!container/
+!container/set-web-auth.py
