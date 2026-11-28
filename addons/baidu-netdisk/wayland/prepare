@@ -1,0 +1,33 @@
+#!/bin/bash
+set -eu
+uid=$1 gid=$2
+secrets=/run/selkies-rdp-secret
+state=/run/selkies-shared
+[[ -v SELKIES_RDP_USERNAME ]] || SELKIES_RDP_USERNAME=selkies-rdp
+[[ -v SELKIES_ENABLE_RDP ]] || SELKIES_ENABLE_RDP=auto
+user=$SELKIES_RDP_USERNAME
+[[ ! -L $state ]] || exit 1
+install -o root -g "$gid" -m 0750 -d "$state"
+rm -f "$state/lamco.toml" "$state/credential" "$state/cert.pem" "$state/key.pem"
+case "$SELKIES_ENABLE_RDP" in
+    false) exit 0 ;;
+    auto)
+        if [[ ! -s $secrets/password.sha512 || ! -s $secrets/cert.pem || ! -s $secrets/key.pem ]]; then
+            exit 0
+        fi ;;
+    true) ;;
+    *) echo 'SELKIES_ENABLE_RDP must be auto, true, or false' >&2; exit 1 ;;
+esac
+[[ $EUID == 0 ]] || { echo 'Preparing RDP secrets requires root at startup' >&2; exit 1; }
+[[ $user =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo 'Invalid RDP username' >&2; exit 1; }
+hash=$(<"$secrets/password.sha512")
+[[ $hash =~ ^[$]6[$](rounds=[0-9]+[$])?[a-zA-Z0-9./]{1,16}[$][a-zA-Z0-9./]{86}$ ]] || {
+    echo 'RDP requires a SHA-512 crypt password hash' >&2; exit 1
+}
+umask 077
+printf '%s\n%s\n' "$user" "$hash" > "$state/credential"
+unset hash
+chown "$uid:$gid" "$state/credential"
+install -o "$uid" -g "$gid" -m 0400 "$secrets/key.pem" "$state/key.pem"
+install -o root -g "$gid" -m 0440 "$secrets/cert.pem" "$state/cert.pem"
+install -o root -g "$gid" -m 0440 /etc/selkies-shared/lamco.toml "$state/lamco.toml"

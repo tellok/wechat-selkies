@@ -1,0 +1,2 @@
+auth requisite pam_exec.so quiet expose_authtok /usr/local/libexec/selkies-shared-pam
+account required pam_permit.so

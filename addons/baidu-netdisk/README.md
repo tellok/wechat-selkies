@@ -1,3 +1,40 @@
+# Shared Wayland desktop (Intel VA-API)
+
+The default `shared-wayland` Dockerfile target has one persistent Sway
+desktop for Selkies HTTPS and Microsoft Windows App RDP. It requires an Intel
+`/dev/dri/renderD128` H.264 encode device and one RDP client at a time. The
+RDP listener requires PAM credentials over TLS; use the existing read-only
+`rdp-secret/{password.sha512,cert.pem,key.pem}` mount. No credentials belong
+in this repository, its build args, or the image. Use a strong password.
+
+- With no RDP session, the browser drives the real desktop size.
+- Once the authenticated RDP session opens, its requested size controls the
+  desktop. Browser resizes cannot override it.
+- During RDP resize the web streamer briefly restarts at the new dimensions;
+  reload the page if it does not reconnect. Open apps and the RDP session
+  stay in the same desktop. On RDP disconnect the browser can resize again.
+- RDP requires AVC H.264 with the Intel VA-API backend. It does not send a
+  software stream if hardware or a compatible client is unavailable. The web
+  stream also selects H.264 with GPU available; clients choose their decoder.
+- Build and deploy the one image from a fork commit. There are no separate
+  runtime scripts to copy to the host. The previous `legacy-vnc` target is
+  available only as a rollback option and does **not** meet these requirements.
+
+```sh
+rev=$(git rev-parse HEAD)
+git archive "${rev}:addons/baidu-netdisk" |
+  docker build --platform linux/amd64 --build-arg SOURCE_REVISION="$rev" \
+    -t "local/wechat-selkies-desktop:$rev" -
+```
+
+Set the existing deployment's image to this tag, keep its persistent mounts,
+port binding and credentials, and include the render device above. The
+`org.opencontainers.image.revision` label records the source commit; pin the
+result by image digest where your deployment accepts one. This image is built
+for personal single-server use; Lamco's upstream BSL and its limitations are
+retained. Do not publish the modified image to third parties without reviewing
+permission. The separate `legacy-vnc` target follows the historical notes below.
+
 # 百度网盘桌面扩展（AMD64）
 
 在上游 WeChat Selkies 镜像上安装百度网盘、Chrome、迅雷（默认启用）和同屏 RDP，扩展独立维护，不改上游的 Dockerfile 或 CI。所需安装包在构建时从厂商下载并校验 SHA-256，不随仓库分发。本目录不保存账号、部署地址或用户数据。

@@ -7,3 +7,13 @@
 !compat/
 !compat/baidunetdisk
 !compat/install-pixbuf.sh
+!wayland/
+!wayland/install-entry.py
+!wayland/lamco.pam
+!wayland/lamco.patch
+!wayland/make-config.py
+!wayland/pam-verify.c
+!wayland/prepare
+!wayland/session.py
+!wayland/start
+!wayland/sway.conf

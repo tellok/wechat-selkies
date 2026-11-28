@@ -1,0 +1,23 @@
+#!/bin/bash
+set -eu
+unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS
+umask 077
+XDG_RUNTIME_DIR=$(mktemp -d /tmp/selkies-shared.XXXXXX)
+export XDG_RUNTIME_DIR PIPEWIRE_RUNTIME_DIR=$XDG_RUNTIME_DIR
+export PULSE_RUNTIME_PATH=$XDG_RUNTIME_DIR/pulse
+export PULSE_SERVER=unix:$PULSE_RUNTIME_PATH/native
+export XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland GDK_BACKEND=x11,wayland
+export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1
+export WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 LIBVA_DRIVER_NAME=iHD
+# The Ubuntu image's wlroots ext capture currently rejects Pixelflux's
+# DMA-BUF import on this Intel device. Use its supported wlr-screencopy path.
+export PIXELFLUX_HOST_CAPTURE=zwlr
+export SELKIES_WM=false SELKIES_DESKTOP=false SELKIES_WAYLAND=true
+if [[ -f /run/selkies-shared/lamco.toml ]]; then
+    export SELKIES_LAMCO_CONFIG=/run/selkies-shared/lamco.toml
+fi
+if [[ ! -c $WLR_RENDER_DRM_DEVICE ]]; then
+    echo "Intel render device missing: $WLR_RENDER_DRM_DEVICE" >&2
+    exit 1
+fi
+exec dbus-run-session -- python3 /usr/local/libexec/selkies-shared-session.py

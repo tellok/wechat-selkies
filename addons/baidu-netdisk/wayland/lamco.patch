@@ -1,0 +1,698 @@
+diff --git a/src/egfx/hardware/vaapi/mod.rs b/src/egfx/hardware/vaapi/mod.rs
+index 268a5b6..66e0da0 100644
+--- a/src/egfx/hardware/vaapi/mod.rs
++++ b/src/egfx/hardware/vaapi/mod.rs
+@@ -86,6 +86,79 @@ struct DpbEntry {
+     poc: i32,
+ }
+
++fn upload_nv12_planes(
++    src: &[u8],
++    dst: &mut [u8],
++    width: usize,
++    height: usize,
++    pitches: [usize; 2],
++    offsets: [usize; 2],
++) -> bool {
++    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
++        return false;
++    }
++    let Some(y_len) = width.checked_mul(height) else { return false };
++    if src.len() < y_len.saturating_add(y_len / 2) {
++        return false;
++    }
++    for (plane, &(source_offset, rows)) in [(0, height), (y_len, height / 2)].iter().enumerate() {
++        if pitches[plane] < width {
++            return false;
++        }
++        let Some(last_end) = (rows - 1).checked_mul(pitches[plane])
++            .and_then(|n| n.checked_add(offsets[plane]))
++            .and_then(|n| n.checked_add(width))
++        else { return false };
++        if last_end > dst.len() {
++            return false;
++        }
++        for row in 0..rows {
++            let from = source_offset + row * width;
++            let to = offsets[plane] + row * pitches[plane];
++            dst[to..to + width].copy_from_slice(&src[from..from + width]);
++        }
++    }
++    true
++}
++
++#[derive(Default)]
++struct Rbsp {
++    bytes: Vec<u8>,
++    bit_offset: u8,
++}
++
++impl Rbsp {
++    fn bits(&mut self, value: u32, width: u32) {
++        for shift in (0..width).rev() {
++            if self.bit_offset == 0 { self.bytes.push(0); }
++            *self.bytes.last_mut().unwrap() |= (((value >> shift) & 1) as u8) << (7 - self.bit_offset);
++            self.bit_offset = (self.bit_offset + 1) & 7;
++        }
++    }
++    fn ue(&mut self, value: u32) {
++        let value = value + 1;
++        let width = u32::BITS - value.leading_zeros();
++        self.bits(0, width - 1);
++        self.bits(value, width);
++    }
++    fn se(&mut self, value: i32) {
++        self.ue(if value <= 0 { (-2 * value) as u32 } else { (2 * value - 1) as u32 });
++    }
++    fn append_nal(mut self, header: u8, out: &mut Vec<u8>) {
++        self.bits(1, 1); // rbsp_stop_one_bit, followed by zero padding
++        out.extend_from_slice(&[0, 0, 0, 1, header]);
++        let mut zeroes = 0;
++        for byte in self.bytes {
++            if zeroes == 2 && byte <= 3 {
++                out.push(3);
++                zeroes = 0;
++            }
++            out.push(byte);
++            zeroes = if byte == 0 { zeroes + 1 } else { 0 };
++        }
++    }
++}
++
+ /// VA-API H.264 encoder
+ ///
+ /// Provides GPU-accelerated H.264 encoding for Intel and AMD GPUs.
+@@ -128,6 +201,7 @@ pub struct VaapiEncoder {
+
+     /// Cached SPS/PPS from last IDR frame
+     cached_sps_pps: Option<Vec<u8>>,
++    high_profile: bool,
+
+     /// Frame dimensions
+     width: u32,
+@@ -338,6 +412,7 @@ impl VaapiEncoder {
+             current_coded_buffer: 0,
+             last_ref: None,
+             cached_sps_pps: None,
++            high_profile: h264_profile == VAProfile::VAProfileH264High,
+             width,
+             height,
+             preset,
+@@ -399,10 +474,26 @@ impl VaapiEncoder {
+                 HardwareEncoderError::EncodeFailed(format!("Failed to create image: {e}"))
+             })?;
+
+-            let image_data = image.as_mut();
+-            let copy_len = nv12_data.len().min(image_data.len());
+-            image_data[..copy_len].copy_from_slice(&nv12_data[..copy_len]);
+-            // Image dropped here, which triggers vaPutImage to upload to surface
++            // VAImage may pad each row and align UV separately (notably
++            // Intel iHD). Only the source slice is tightly packed.
++            let layout = image.image();
++            let pitches = layout.pitches;
++            let offsets = layout.offsets;
++            if layout.num_planes != 2
++                || !upload_nv12_planes(
++                    nv12_data,
++                    image.as_mut(),
++                    width as usize,
++                    height as usize,
++                    [pitches[0] as usize, pitches[1] as usize],
++                    [offsets[0] as usize, offsets[1] as usize],
++                )
++            {
++                return Err(HardwareEncoderError::EncodeFailed(
++                    "Invalid mapped NV12 image layout".to_string(),
++                ));
++            }
++            // Dropping the image calls vaPutImage to upload both planes.
+         }
+
+         // Build encoding parameters
+@@ -447,8 +538,9 @@ impl VaapiEncoder {
+         // Build picture params with reference frame tracking.
+         // CurrPic uses the RECONSTRUCTED surface (where the encoder writes its output).
+         // reference_frames contains the previous reconstructed frame for P-frame prediction.
+-        let frame_num = (self.frame_count % 65536) as u16;
+-        let poc = (self.frame_count * 2) as i32;
++        // The SPS uses 8-bit frame_num and pic_order_cnt_lsb.
++        let (frame_num, poc) = self.last_ref.as_ref()
++            .map_or((0, 0), |r| ((r.frame_num + 1) & 0xff, r.poc + 2));
+
+         let pic_param = self.build_picture_params(
+             self.recon_surfaces[recon_idx].id(),
+@@ -468,7 +560,7 @@ impl VaapiEncoder {
+         picture.add_buffer(pic_buffer);
+
+         // Build slice params with reference list
+-        let slice_param = self.build_slice_params(num_macroblocks, is_idr, frame_num, poc);
++        let slice_param = self.build_slice_params(num_macroblocks, is_idr, poc);
+         let slice_buffer = self
+             .context
+             .create_buffer(BufferType::EncSliceParameter(EncSliceParameter::H264(
+@@ -510,9 +602,19 @@ impl VaapiEncoder {
+             encoded_data.extend_from_slice(segment.buf);
+         }
+
+-        // Cache SPS/PPS from IDR frames
+-        if is_idr && let Some(sps_pps) = Self::extract_sps_pps(&encoded_data) {
+-            self.cached_sps_pps = Some(sps_pps);
++        // iHD may return only slice NAL units. An EGFX client joining or
++        // resizing must receive parameter sets before its first IDR.
++        if is_idr && !encoded_data.is_empty() {
++            if let Some(parameter_sets) = Self::extract_sps_pps(&encoded_data) {
++                self.cached_sps_pps = Some(parameter_sets);
++            } else {
++                let mut header = self.cached_sps_pps.clone().unwrap_or_else(|| {
++                    self.annex_b_parameter_sets(mb_width, mb_height)
++                });
++                self.cached_sps_pps = Some(header.clone());
++                header.extend_from_slice(&encoded_data);
++                encoded_data = header;
++            }
+         }
+
+         // Update statistics
+@@ -532,27 +634,66 @@ impl VaapiEncoder {
+     }
+
+     fn get_h264_level(&self) -> u8 {
+-        let macroblocks = (self.width / 16) * (self.height / 16);
+-        let macroblocks_per_sec = macroblocks * 30; // Assume 30fps
+-
+-        // Select level based on macroblock count and rate
+-        if macroblocks_per_sec <= 40500 {
+-            30 // Level 3.0 - up to 720p30
+-        } else if macroblocks_per_sec <= 108000 {
+-            31 // Level 3.1 - up to 720p60 or 1080p30
+-        } else if macroblocks_per_sec <= 245760 {
+-            40 // Level 4.0 - up to 1080p30
+-        } else if macroblocks_per_sec <= 589824 {
+-            41 // Level 4.1 - up to 1080p60
+-        } else if macroblocks_per_sec <= 983040 {
+-            50 // Level 5.0 - up to 1080p120 or 4K30
+-        } else {
+-            51 // Level 5.1 - up to 4K60
++        let macroblocks = self.width.div_ceil(16) * self.height.div_ceil(16);
++        let macroblocks_per_sec = macroblocks * 30;
++        [(30, 1620, 40500), (31, 3600, 108000), (32, 5120, 216000),
++         (40, 8192, 245760), (42, 8704, 522240), (50, 22080, 589824),
++         (51, 36864, 983040), (52, 36864, 2073600)]
++            .into_iter().find(|&(_, max_picture, max_rate)|
++                macroblocks <= max_picture && macroblocks_per_sec <= max_rate)
++            .map_or(52, |(level, _, _)| level)
++    }
++
++    fn initial_qp(&self) -> u8 {
++        match self.preset {
++            QualityPreset::Speed => 28,
++            QualityPreset::Balanced => 23,
++            QualityPreset::Quality => 18,
+         }
+     }
+
++    // Match build_sequence_params and build_picture_params: 8-bit 4:2:0,
++    // CABAC, one reference, progressive, POC type 0, no crop/scaling lists.
++    fn annex_b_parameter_sets(&self, mb_width: u32, mb_height: u32) -> Vec<u8> {
++        let mut sps = Rbsp::default();
++        sps.bits(if self.high_profile { 100 } else { 77 }, 8);
++        sps.bits(0, 8); // no constraint flags
++        sps.bits(u32::from(self.get_h264_level()), 8);
++        sps.ue(0); // SPS ID
++        if self.high_profile {
++            for value in [1, 0, 0] { sps.ue(value); }
++            sps.bits(0, 2); // no bypass / sequence scaling matrix
++        }
++        for value in [4, 0, 4, 1] { sps.ue(value); }
++        sps.bits(0, 1); // gaps not allowed
++        sps.ue(mb_width - 1);
++        sps.ue(mb_height - 1);
++        sps.bits(0b1100, 4); // frame-only, direct 8x8, no crop or VUI
++        let mut out = Vec::new();
++        sps.append_nal(0x67, &mut out);
++
++        let mut pps = Rbsp::default();
++        pps.ue(0);
++        pps.ue(0);
++        pps.bits(0b10, 2); // CABAC, no bottom-field POC
++        for _ in 0..3 { pps.ue(0); } // slice groups and default ref indices
++        pps.bits(0, 3); // no weighted prediction
++        pps.se(i32::from(self.initial_qp()) - 26);
++        pps.se(0);
++        pps.se(0);
++        pps.bits(0b100, 3); // deblock controls, no constrained intra/redundancy
++        if self.high_profile {
++            pps.bits(0b10, 2); // 8x8 transform, no scaling matrix
++            pps.se(0);
++        }
++        pps.append_nal(0x68, &mut out);
++        out
++    }
++
++    /// Extract a complete pair of driver-supplied Annex B parameter sets.
+     fn extract_sps_pps(data: &[u8]) -> Option<Vec<u8>> {
+         let mut sps_pps = Vec::new();
++        let (mut sps, mut pps) = (false, false);
+         let mut i = 0;
+
+         while i < data.len() {
+@@ -588,6 +729,8 @@ impl VaapiEncoder {
+             }
+
+             // NAL type 7 = SPS, NAL type 8 = PPS
++            sps |= nal_type == 7;
++            pps |= nal_type == 8;
+             if nal_type == 7 || nal_type == 8 {
+                 sps_pps.extend_from_slice(&data[i..nal_end]);
+             }
+@@ -598,7 +741,7 @@ impl VaapiEncoder {
+             }
+         }
+
+-        if sps_pps.is_empty() {
++        if !sps || !pps {
+             None
+         } else {
+             Some(sps_pps)
+@@ -872,7 +1015,7 @@ impl VaapiEncoder {
+             0,                          // weighted_pred_flag
+             0,                          // weighted_bipred_idc
+             0,                          // constrained_intra_pred_flag
+-            1,                          // transform_8x8_mode_flag
++            u32::from(self.high_profile), // transform_8x8_mode_flag
+             1,                          // deblocking_filter_control_present_flag
+             0,                          // redundant_pic_cnt_present_flag
+             0,                          // pic_order_present_flag
+@@ -880,11 +1023,7 @@ impl VaapiEncoder {
+         );
+
+         // QP based on preset (used as pic_init_qp, rate control overrides per-MB)
+-        let qp = match self.preset {
+-            QualityPreset::Speed => 28,
+-            QualityPreset::Balanced => 23,
+-            QualityPreset::Quality => 18,
+-        };
++        let qp = self.initial_qp();
+
+         EncPictureParameterBufferH264::new(
+             curr_pic,
+@@ -907,7 +1046,6 @@ impl VaapiEncoder {
+         &self,
+         num_macroblocks: u32,
+         is_idr: bool,
+-        frame_num: u16,
+         poc: i32,
+     ) -> libva::EncSliceParameterBufferH264 {
+         use libva::{EncSliceParameterBufferH264, PictureH264};
+@@ -945,8 +1083,8 @@ impl VaapiEncoder {
+             VA_INVALID_ID,     // macroblock_info (not used)
+             slice_type,        // slice_type
+             0,                 // pic_parameter_set_id
+-            frame_num,         // idr_pic_id
+-            poc as u32 as u16, // pic_order_cnt_lsb
++            self.frame_count as u16, // idr_pic_id
++            (poc & 0xff) as u16,     // pic_order_cnt_lsb
+             0,                 // delta_pic_order_cnt_bottom
+             [0, 0],            // delta_pic_order_cnt
+             0,                 // direct_spatial_mv_pred_flag
+@@ -1040,7 +1178,7 @@ fn bgra_to_y_plane(
+ ) {
+     #[cfg(target_arch = "x86_64")]
+     {
+-        if is_x86_feature_detected!("avx2") {
++        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+             // SAFETY: AVX2 detected at runtime
+             unsafe {
+                 bgra_to_y_plane_avx2(
+@@ -1100,7 +1238,7 @@ fn bgra_to_y_plane_scalar(
+
+ /// AVX2-optimized Y plane: processes 8 pixels per iteration
+ #[cfg(target_arch = "x86_64")]
+-#[target_feature(enable = "avx2")]
++#[target_feature(enable = "avx2,fma")]
+ #[expect(
+     clippy::too_many_arguments,
+     reason = "BT.601/709 conversion coefficients and the studio-swing clamp bounds are\n              passed positionally so the SIMD and scalar kernels share one signature;\n              boxing them into a struct would add an indirection to a per-pixel hot path"
+@@ -1119,12 +1257,13 @@ unsafe fn bgra_to_y_plane_avx2(
+     y_max: u8,
+ ) {
+     use std::arch::x86_64::{
+-        __m128i, _mm_storeu_si128, _mm256_add_ps, _mm256_castsi256_si128, _mm256_cvtps_epi32,
+-        _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_min_ps, _mm256_mul_ps,
+-        _mm256_packs_epi32, _mm256_packus_epi16, _mm256_set1_ps,
++        _mm_cvtsi128_si64, _mm_packs_epi32, _mm_packus_epi16, _mm256_add_ps,
++        _mm256_castsi256_si128, _mm256_cvtps_epi32, _mm256_extracti128_si256,
++        _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_min_ps,
++        _mm256_mul_ps, _mm256_set1_ps,
+     };
+
+-    // SAFETY: caller guarantees AVX2 is available via is_x86_feature_detected!
++    // SAFETY: caller checks both AVX2 and FMA at runtime.
+     // All intrinsics operate on stack-local arrays with bounds-checked indices.
+     unsafe {
+         let scale_div = y_scale / 255.0;
+@@ -1169,24 +1308,11 @@ unsafe fn bgra_to_y_plane_avx2(
+             // Convert to integer and store
+             let yi = _mm256_cvtps_epi32(vy);
+
+-            // Pack 32-bit ints to 8-bit: epi32 -> epi16 -> epi8
+-            let yi16 = _mm256_packs_epi32(yi, yi);
+-            let yi8 = _mm256_packus_epi16(yi16, yi16);
+-
+-            // Extract the lower 8 bytes we need
+-            let lo128 = _mm256_castsi256_si128(yi8);
+-            let mut out_bytes = [0u8; 16];
+-            _mm_storeu_si128(out_bytes.as_mut_ptr() as *mut __m128i, lo128);
+-
+-            // Packing puts values at 0,1,2,3,8,9,10,11 due to 128-bit lane crossing
+-            y_plane[i] = out_bytes[0];
+-            y_plane[i + 1] = out_bytes[1];
+-            y_plane[i + 2] = out_bytes[2];
+-            y_plane[i + 3] = out_bytes[3];
+-            y_plane[i + 4] = out_bytes[8];
+-            y_plane[i + 5] = out_bytes[9];
+-            y_plane[i + 6] = out_bytes[10];
+-            y_plane[i + 7] = out_bytes[11];
++            // AVX2 packs operate independently in each 128-bit lane.
++            // Extract both lanes first so pixels 4..7 come from the upper lane.
++            let words = _mm_packs_epi32(_mm256_castsi256_si128(yi), _mm256_extracti128_si256::<1>(yi));
++            let bytes = _mm_packus_epi16(words, words);
++            y_plane[i..i + 8].copy_from_slice(&_mm_cvtsi128_si64(bytes).to_le_bytes());
+         }
+
+         // Handle remaining pixels with scalar
+@@ -1347,6 +1473,13 @@ fn bgra_to_uv_plane(
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn test_bgra_to_nv12_preserves_eight_distinct_luma_pixels() {
++        let input: Vec<u8> = (0..16).flat_map(|n| [n * 16, n * 16, n * 16, 255]).collect();
++        let result = bgra_to_nv12(&input, 8, 2, &ColorSpaceConfig::BT709_LIMITED);
++        assert!(result[..16].windows(2).all(|p| p[0] < p[1]));
++    }
++
+     #[test]
+     fn test_bgra_to_nv12() {
+         // Create simple 4x4 test image (red)
+diff --git a/src/server/display_handler.rs b/src/server/display_handler.rs
+index 53bdf0b..b266274 100644
+--- a/src/server/display_handler.rs
++++ b/src/server/display_handler.rs
+@@ -76,7 +76,7 @@ use bytes::Bytes;
+ use ironrdp_server::{
+     BitmapUpdate as IronBitmapUpdate, DesktopSize, DisplayUpdate, GfxServerHandle,
+     PixelFormat as IronPixelFormat, RdpServerDisplay, RdpServerDisplayUpdates, ServerEvent,
+-    ServerResult,
++    ServerErrorExt as _, ServerResult,
+ };
+ use tokio::sync::{Mutex, RwLock, mpsc};
+ use tracing::{debug, error, info, trace, warn};
+@@ -96,6 +96,27 @@ use crate::{
+     video::{BitmapConverter, BitmapUpdate, RdpPixelFormat, Rectangle},
+ };
+
++// Optional local authority broker. Wait until the browser is unable to
++// reconfigure the compositor before accepting graphical updates for RDP.
++pub(super) async fn report_resolution_owner(owner: &'static [u8]) -> std::io::Result<()> {
++    use tokio::io::{AsyncReadExt, AsyncWriteExt};
++    let Some(path) = std::env::var_os("LAMCO_RESOLUTION_OWNER_SOCKET") else {
++        return Ok(());
++    };
++    tokio::time::timeout(Duration::from_secs(6), async {
++        let mut stream = tokio::net::UnixStream::connect(path).await?;
++        stream.write_all(owner).await?;
++        let mut ack = [0];
++        stream.read_exact(&mut ack).await?;
++        if ack != [b'+'] {
++            return Err(std::io::Error::other("resolution handoff refused"));
++        }
++        Ok(())
++    })
++    .await
++    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "resolution handoff timed out"))?
++}
++
+ /// Client-initiated resize request
+ ///
+ /// Sent from `request_layout()` (sync context) to the pipeline loop (async)
+@@ -1068,7 +1089,24 @@ impl LamcoDisplayHandler {
+             // Set desktop size BEFORE creating surface.
+             // This prevents desktop size mismatch when ResetGraphics is auto-sent.
+             // Desktop = actual resolution, Surface = aligned resolution.
+-            server.set_output_dimensions(frame_width as u16, frame_height as u16);
++            if self.direct_channel_mode {
++                // A shared single output supplies a real, inclusive primary
++                // monitor rectangle even when the client did not request multimon.
++                use ironrdp_pdu::gcc::{Monitor, MonitorFlags};
++                server.resize_with_monitors(
++                    frame_width as u16,
++                    frame_height as u16,
++                    vec![Monitor {
++                        left: 0,
++                        top: 0,
++                        right: frame_width as i32 - 1,
++                        bottom: frame_height as i32 - 1,
++                        flags: MonitorFlags::PRIMARY,
++                    }],
++                );
++            } else {
++                server.set_output_dimensions(frame_width as u16, frame_height as u16);
++            }
+             info!(
+                 "EGFX desktop dimensions set: {}x{} (actual)",
+                 frame_width, frame_height
+@@ -1566,11 +1604,18 @@ impl LamcoDisplayHandler {
+             // FastPath bitmap only. Without this, clients without DVC get zero frames.
+             let egfx_timeout = std::time::Duration::from_secs(5);
+             let mut egfx_gate_bypassed = false;
++            let require_hw = self.config.hardware_encoding.enabled
++                && !self.config.hardware_encoding.fallback_to_software;
++            let mut hardware_connection_failed = false;
+             let mut was_client_active = false;
+             // Set after PipeWire CreateStream during resize — cleared when the
+             // first frame from the new stream arrives and we finalize the resize
+             // using the actual negotiated resolution
+             let mut pending_resize = false;
++            // In wlroots direct capture the compositor, not the request, is the
++            // source of truth. A new frame size invalidates the old encoder.
++            let mut direct_frame_size: Option<(u32, u32)> = None;
++            let mut pending_direct_mode: Option<(u32, u32)> = None;
+             let zero_frame_threshold = std::time::Duration::from_secs(10);
+
+             // === PTS INTERVAL TRACKING ===
+@@ -1647,7 +1692,10 @@ impl LamcoDisplayHandler {
+
+                 // === CLIENT-INITIATED RESIZE ===
+                 // Check for pending resize requests. Coalesce: drain all pending and use the last.
+-                if let Some(ref rx) = resize_rx {
++                if let Some(ref rx) = resize_rx
++                    && (!handler.direct_channel_mode
++                        || handler.client_active.load(std::sync::atomic::Ordering::Acquire))
++                {
+                     let mut latest_resize: Option<ResizeRequest> = None;
+                     while let Ok(req) = rx.try_recv() {
+                         latest_resize = Some(req);
+@@ -1656,6 +1704,13 @@ impl LamcoDisplayHandler {
+                     if let Some(req) = latest_resize {
+                         info!("Processing client resize: {}x{}", req.width, req.height);
+
++                        if handler.direct_channel_mode
++                            && let Err(e) = report_resolution_owner(b"D").await
++                        {
++                            warn!("Cannot pause the web capture before RDP resize: {e}");
++                            continue;
++                        }
++
+                         // On wlroots-family compositors, drive a real output mode
+                         // change so the source output physically matches the
+                         // client's requested resolution rather than only
+@@ -1673,15 +1728,25 @@ impl LamcoDisplayHandler {
+                                 i32::from(req.height),
+                                 0,
+                             ) {
+-                                Ok(()) => info!(
+-                                    "Drove wlroots output '{}' to {}x{}",
+-                                    head, req.width, req.height
+-                                ),
++                                Ok(()) => {
++                                    if handler.direct_channel_mode {
++                                        pending_direct_mode =
++                                            Some((u32::from(req.width), u32::from(req.height)));
++                                    }
++                                    info!("Drove wlroots output '{}' to {}x{}", head, req.width, req.height);
++                                }
+                                 Err(e) => debug!("Output-mode change skipped: {e:#}"),
+                             }
+                         }
+
+                         if handler.direct_channel_mode {
++                            // A successful output request only queued the mode. Keep
++                            // the browser stopped until the matching frame arrives.
++                            if pending_direct_mode.is_none()
++                                && let Err(e) = report_resolution_owner(b"C").await
++                            {
++                                warn!("Cannot resume web capture after rejected RDP resize: {e}");
++                            }
+                             // Direct frame channel (portal-generic): the capture
+                             // resolution follows the compositor output. The only
+                             // real resize is the wlroots output-mode change
+@@ -2002,6 +2067,8 @@ impl LamcoDisplayHandler {
+                             .client_active
+                             .load(std::sync::atomic::Ordering::Relaxed);
+                         if !client_now_active {
++                            pending_direct_mode = None;
++                            direct_frame_size = None;
+                             was_client_active = false;
+                             tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
+                             continue;
+@@ -2016,6 +2083,7 @@ impl LamcoDisplayHandler {
+                             was_client_active = true;
+                             session_start = std::time::Instant::now();
+                             egfx_gate_bypassed = false;
++                            hardware_connection_failed = false;
+                             first_frame_received = false;
+                             zero_frame_reported = false;
+                             frames_sent = 0;
+@@ -2176,6 +2244,7 @@ impl LamcoDisplayHandler {
+                             was_client_active = true;
+                             session_start = std::time::Instant::now();
+                             egfx_gate_bypassed = false;
++                            hardware_connection_failed = false;
+                             first_frame_received = false;
+                             zero_frame_reported = false;
+                             frames_sent = 0;
+@@ -2343,6 +2412,41 @@ impl LamcoDisplayHandler {
+                     };
+                 }
+
++                if handler.direct_channel_mode {
++                    let dims = (frame.width, frame.height);
++                    if pending_direct_mode == Some(dims) {
++                        pending_direct_mode = None;
++                        if let Err(e) = report_resolution_owner(b"C").await {
++                            warn!("Cannot resume the web capture at the new RDP resolution: {e}");
++                        }
++                    }
++                    if direct_frame_size.replace(dims).is_some_and(|old| old != dims) {
++                        let (w, h) = (dims.0 as u16, dims.1 as u16);
++                        {
++                            let mut size = handler.size.write().await;
++                            size.width = w;
++                            size.height = h;
++                        }
++                        {
++                            let mut converter = handler.bitmap_converter.lock().await;
++                            *converter = BitmapConverter::new(w, h);
++                        }
++                        if !handler.is_egfx_ready().await {
++                            handler.update_size(w, h).await;
++                        }
++                        // For EGFX, setup_egfx_surface sends the resize and new
++                        // surface in order, including the actual monitor layout.
++                        video_encoder = None;
++                        egfx_sender = None;
++                        force_first_frame = true;
++                        if let Some(ref mut detector) = damage_detector_opt {
++                            detector.invalidate();
++                        }
++                        handler.egfx_needs_init.store(true, std::sync::atomic::Ordering::SeqCst);
++                        info!("Shared Wayland actual frame resize: {w}x{h}; rebuilt capture geometry");
++                    }
++                }
++
+                 handler
+                     .process_cursor_update(frame.meta.cursor.clone(), frame.monitor_index)
+                     .await;
+@@ -2595,6 +2699,14 @@ impl LamcoDisplayHandler {
+
+                 let is_avc = !egfx_gate_bypassed && handler.is_avc_supported().await;
+                 let is_egfx = !egfx_gate_bypassed && handler.is_egfx_ready().await;
++                if require_hw && (hardware_connection_failed || !is_avc) {
++                    if !hardware_connection_failed && let Some(tx) = handler.server_event_tx.read().await.as_ref() {
++                        warn!("RDP client cannot negotiate mandatory hardware H.264");
++                        let _ = tx.send(ServerEvent::Quit("Hardware H.264 is required".to_owned()));
++                    }
++                    hardware_connection_failed = true;
++                    continue;
++                }
+                 if needs_init && !is_avc && !is_egfx {
+                     // Non-EGFX client: clear flag, no EGFX setup needed
+                     handler
+@@ -2845,6 +2957,15 @@ impl LamcoDisplayHandler {
+                         }
+                         drop(encoder_diagnostics);
+
++                        if require_hw && !video_encoder.as_ref().is_some_and(|enc| enc.backend_name() == "vaapi") {
++                            warn!("Mandatory VA-API encoder unavailable, refusing software fallback");
++                            if let Some(tx) = handler.server_event_tx.read().await.as_ref() {
++                                let _ = tx.send(ServerEvent::Quit("Hardware H.264 encoder unavailable".to_owned()));
++                            }
++                            hardware_connection_failed = true;
++                            continue;
++                        }
++
+                         // Create EGFX surface regardless of encoder availability.
+                         // Once EGFX is negotiated, ALL frames go through WireToSurface1.
+                         // With an encoder: AVC420/AVC444 codec. Without: Uncompressed.
+@@ -3867,6 +3988,21 @@ impl RdpServerDisplay for LamcoDisplayHandler {
+         *size
+     }
+
++    async fn request_initial_size(&mut self, client_size: DesktopSize) -> DesktopSize {
++        if self.direct_channel_mode && std::env::var_os("LAMCO_RESOLUTION_OWNER_SOCKET").is_some() {
++            // Bootstrap the compositor from the authenticated client's size
++            // negotiated by IronRDP. The pipeline only acts after updates()
++            // has acknowledged the web-to-RDP handoff.
++            let (w, h) = (client_size.width & !1, client_size.height & !1);
++            if (200..=3840).contains(&w) && (200..=2400).contains(&h)
++                && self.resize_tx.try_send(ResizeRequest { width: w, height: h }).is_ok()
++            {
++                return DesktopSize { width: w, height: h };
++            }
++        }
++        self.size().await
++    }
++
+     /// Called once per connection to establish the update stream.
+     /// If a previous connection consumed the receiver, we create a fresh channel
+     /// to allow reconnection without requiring server restart.
+@@ -3875,6 +4011,11 @@ impl RdpServerDisplay for LamcoDisplayHandler {
+         reason = "mutex poisoning is unrecoverable; receiver guaranteed after reset"
+     )]
+     async fn updates(&mut self) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
++        if !self.client_active.load(std::sync::atomic::Ordering::Acquire) {
++            report_resolution_owner(b"R")
++                .await
++                .map_err(|e| ironrdp_server::ServerError::io("acquire desktop resolution", e))?;
++        }
+         let mut receiver_option = self.update_receiver.lock().await;
+
+         // If receiver was already taken by a previous connection, create a new channel
+diff --git a/src/server/mod.rs b/src/server/mod.rs
+index 77cd992..75e5245 100644
+--- a/src/server/mod.rs
++++ b/src/server/mod.rs
+@@ -1694,6 +1694,12 @@ impl LamcoRdpServer {
+             .with_rdpei_factory(rdpei_factory)
+             .with_autodetect_rtt_handle(Arc::clone(&autodetect_rtt))
+             .with_connection_handler(Some(Box::new(keyboard_layout_handler)))
++            .with_honor_client_desktop_size(
++                std::env::var_os("LAMCO_RESOLUTION_OWNER_SOCKET").map(|_| ironrdp_server::DesktopSize {
++                    width: 3840,
++                    height: 2400,
++                }),
++            )
+             .build();
+
+         display_handler
+@@ -2077,6 +2083,9 @@ pub(crate) async fn perform_disconnect_cleanup(
+         // PipeWire frames are still drained to keep the stream responsive,
+         // but no CPU is wasted on encoding or queue pressure.
+         display_handler.on_client_disconnect();
++        if let Err(e) = display_handler::report_resolution_owner(b"W").await {
++            warn!("Cannot release RDP resolution ownership: {e}");
++        }
+
+         // Drive the clipboard connection-lifecycle teardown: clear the Ready
+         // latch, drop per-connection state, and release any local clipboard

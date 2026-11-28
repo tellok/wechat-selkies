@@ -7,6 +7,9 @@ services:
       args:
         INSTALL_XUNLEI: "${INSTALL_XUNLEI:-true}"
     image: wechat-selkies-baidu:local
+    init: true
+    devices:
+      - "/dev/dri/renderD128:/dev/dri/renderD128"
     restart: unless-stopped
     shm_size: 1gb
     security_opt:

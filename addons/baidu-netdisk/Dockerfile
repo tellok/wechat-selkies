@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
+ARG LAMCO_BUILD_BASE=rust:1.94-trixie
 ARG WECHAT_BASE=ghcr.io/nickrunning/wechat-selkies@sha256:073d9cb47641b6b45b1729f5b6524cf3d821ffadeac816df35c52e02d6e6ebdc
-FROM ${WECHAT_BASE}
+FROM ${WECHAT_BASE} AS apps
 USER 0
 ARG TARGETARCH
 ARG BAIDU_URL=https://pkg-ant.baidu.com/issue/netdisk/LinuxGuanjia/8.9.7/baidunetdisk_8.9.7_amd64.deb
@@ -56,12 +57,63 @@ RUN set -eu; \
 
 LABEL org.opencontainers.image.source="https://github.com/tellok/wechat-selkies"
 
+COPY container/set-web-auth.py /tmp/set-web-auth.py
+RUN python3 /tmp/set-web-auth.py && rm /tmp/set-web-auth.py && bash -n /wechat-container-start
+
+FROM apps AS legacy-vnc
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xrdp x11vnc && \
     rm -f /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/ssl/private/ssl-cert-snakeoil.key && \
     rm -rf /var/lib/apt/lists/*
-COPY container/set-web-auth.py /tmp/set-web-auth.py
-RUN python3 /tmp/set-web-auth.py && rm /tmp/set-web-auth.py && bash -n /wechat-container-start
 COPY rdp/entrypoint.sh /usr/local/sbin/selkies-rdp-entrypoint
 RUN chmod 0755 /usr/local/sbin/selkies-rdp-entrypoint
 EXPOSE 3389
 ENTRYPOINT ["/usr/local/sbin/selkies-rdp-entrypoint"]
+
+FROM ${LAMCO_BUILD_BASE} AS lamco-build
+ARG LAMCO_REV=2ca842213437b58af6202ed92bdc87526986d8a0
+ARG BUILD_JOBS=3
+RUN apt-get update && apt-get install -y --no-install-recommends clang libclang-dev cmake \
+    libdbus-1-dev libfuse3-dev libpam0g-dev libpipewire-0.3-dev libspa-0.2-dev libssl-dev libva-dev \
+    libwayland-dev libxkbcommon-dev libopus-dev libudev-dev libcrypt-dev nasm pkgconf python3 && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /source
+RUN git init -q && git fetch --depth 1 https://github.com/lamco-admin/lamco-rdp-server.git "$LAMCO_REV" && \
+    git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$LAMCO_REV" && \
+    mkdir -p licenses && \
+    curl -fsSL https://www.openh264.org/BINARY_LICENSE.txt -o licenses/OpenH264-BINARY_LICENSE.txt && \
+    echo 'bd9f363c5ea11ef723d0304cddacb5273c43c0e1194097c7a045d05273635418  licenses/OpenH264-BINARY_LICENSE.txt' | sha256sum -c -
+COPY wayland/lamco.patch wayland/pam-verify.c wayland/make-config.py /build/
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+RUN --mount=type=cache,id=selkies-lamco-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=selkies-lamco-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=selkies-lamco-target,target=/source/target,sharing=locked \
+    git apply /build/lamco.patch && git diff --check && \
+    cargo build --release --locked -j "$BUILD_JOBS" --no-default-features \
+      --features pam-auth,h264,wayland,wl-clipboard,portal-generic,libei,opus-libopus,vaapi,vsock,websocket \
+      --bin lamco-rdp-server && \
+    cc -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+      -Wl,-z,relro,-z,now /build/pam-verify.c -lcrypt -o /build/selkies-shared-pam && \
+    python3 /build/make-config.py example-config.toml /build/lamco.toml && \
+    install -s -m 0755 target/release/lamco-rdp-server /build/lamco-rdp-server
+
+FROM apps AS shared-wayland-deps
+RUN apt-get update && apt-get install -y --no-install-recommends sway swaybg fuzzel foot xwayland \
+    libfuse3-4 libpam0g libcrypt1 libva-drm2 libpipewire-0.3-0t64 libxkbcommon0 \
+    intel-media-va-driver-non-free vainfo && rm -rf /var/lib/apt/lists/*
+FROM shared-wayland-deps AS shared-wayland
+ARG SOURCE_REVISION=unverified
+LABEL org.opencontainers.image.revision="$SOURCE_REVISION"
+COPY --from=lamco-build /build/lamco-rdp-server /usr/local/bin/
+COPY --from=lamco-build /source/LICENSE /usr/share/doc/lamco-rdp-server/COPYRIGHT
+COPY --from=lamco-build /build/selkies-shared-pam /usr/local/libexec/
+COPY --from=lamco-build /build/lamco.toml /etc/selkies-shared/
+COPY wayland/sway.conf /etc/selkies-shared/
+COPY wayland/lamco.pam /etc/pam.d/lamco-rdp-server
+COPY wayland/start /usr/local/bin/selkies-shared-start
+COPY wayland/prepare /usr/local/sbin/selkies-shared-prepare
+COPY wayland/session.py /usr/local/libexec/selkies-shared-session.py
+COPY wayland/install-entry.py /tmp/install-entry.py
+RUN python3 /tmp/install-entry.py && rm /tmp/install-entry.py && bash -n /wechat-container-start && \
+    command -v pipewire && command -v pipewire-pulse && command -v wireplumber
+EXPOSE 3389
+ENTRYPOINT ["/wechat-container-start"]
