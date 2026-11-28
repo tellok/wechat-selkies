@@ -1,0 +1,24 @@
+name: wechat-selkies-baidu
+services:
+  desktop:
+    platform: linux/amd64
+    build: .
+    image: wechat-selkies-baidu:local
+    restart: unless-stopped
+    shm_size: 1gb
+    security_opt:
+      - seccomp:./seccomp.json
+    ports:
+      - "${SELKIES_BIND_IP:-127.0.0.1}:${SELKIES_HTTPS_PORT:-3301}:3001"
+    environment:
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-100}"
+      PASSWORD: "${PASSWORD:?Set a desktop password in .env}"
+      SELKIES_ENABLE_HTTPS: "true"
+      SELKIES_ENABLE_BASIC_AUTH: "true"
+      SELKIES_PELORUS: "false"
+      ENABLE_WECHAT_AUTO_LOGIN: "false"
+    volumes:
+      - "${CONFIG_DIR:-./config}:/config"
+      - "${INBOX_DIR:-./inbox}:/mnt/inbox"
+      - "${BACKUP_DIR:-./backup}:/mnt/backup"
