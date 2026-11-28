@@ -29,4 +29,4 @@ RDP 通过 xrdp 转发到只监听容器回环地址的 x11vnc。它复用 Selki
 - `password.sha512`：用 `openssl passwd -6` 交互式生成独立密码的 SHA-512 crypt 哈希；只保存哈希，不要把明文放入 Compose。
 - `cert.pem` 和 `key.pem`：RDP 的 TLS 证书和私钥，证书 SAN 应当与连接地址匹配。可用受设备信任的 CA；自签名证书应先核对其 SHA-256 指纹。
 
-然后运行 `docker compose -f compose.yaml -f compose.rdp.yaml up -d --build`。Windows App 添加远程电脑后，使用独立用户 `selkies-rdp` 登录。RDP 账户不提供 shell，且不共用网页密码。更换密码哈希或证书后重启此服务。此方案共享窗口和键鼠，不承诺音频、磁盘重定向或剪贴板与网页版相同。
+然后运行 `docker compose -f compose.yaml -f compose.rdp.yaml up -d --build`。Windows App 添加远程电脑后，使用独立用户 `selkies-rdp` 登录，可用 `RDP_USERNAME` 自定义。账号名不能与镜像已有账号重名。RDP 账户不提供 shell，且不共用网页密码。更换密码哈希或证书后重启此服务。此方案共享窗口和键鼠，不承诺音频、磁盘重定向或剪贴板与网页版相同。
