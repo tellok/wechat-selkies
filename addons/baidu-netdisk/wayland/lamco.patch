@@ -396,7 +396,7 @@ index 268a5b6..66e0da0 100644
      fn test_bgra_to_nv12() {
          // Create simple 4x4 test image (red)
 diff --git a/src/server/display_handler.rs b/src/server/display_handler.rs
-index 53bdf0b..b266274 100644
+index 53bdf0b..ad0824e 100644
 --- a/src/server/display_handler.rs
 +++ b/src/server/display_handler.rs
 @@ -76,7 +76,7 @@ use bytes::Bytes;
@@ -669,6 +669,23 @@ index 53bdf0b..b266274 100644
          let mut receiver_option = self.update_receiver.lock().await;
 
          // If receiver was already taken by a previous connection, create a new channel
+@@ -4005,6 +4146,16 @@ impl RdpServerDisplay for LamcoDisplayHandler {
+
+         // Gate 2: apply MS-RDPEDISP constraints (even width, 200-8192 clamping)
+         let (w, h) = MonitorLayoutEntry::adjust_display_size(raw_w, raw_h);
++        // The web VA-API/NV12 capture rounds odd heights down. When both
++        // clients share one output, align at the RDP authority boundary so
++        // starting the fixed web streamer cannot perturb the RDP geometry.
++        let h = if self.direct_channel_mode
++            && std::env::var_os("LAMCO_RESOLUTION_OWNER_SOCKET").is_some()
++        {
++            h & !1
++        } else {
++            h
++        };
+
+         // Gate 3: total area constraint (MaxNumMonitors * FactorA * FactorB = 9,216,000)
+         let max_area: u64 = 3840 * 2400; // MaxNumMonitors(1) * FactorA * FactorB
 diff --git a/src/server/mod.rs b/src/server/mod.rs
 index 77cd992..75e5245 100644
 --- a/src/server/mod.rs
