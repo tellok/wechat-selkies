@@ -1,6 +1,6 @@
 # 百度网盘桌面扩展（AMD64）
 
-在上游 WeChat Selkies 镜像上安装百度网盘和浏览器，不改上游的 Dockerfile、CI 或默认分支。所需安装包在构建时从厂商下载并校验 SHA-256，不随仓库分发。本目录不保存账号、部署地址或用户数据。
+在上游 WeChat Selkies 镜像上安装百度网盘和浏览器，扩展独立维护，不改上游的 Dockerfile 或 CI。所需安装包在构建时从厂商下载并校验 SHA-256，不随仓库分发。本目录不保存账号、部署地址或用户数据。
 
 ## 新部署或冒烟测试
 
@@ -18,7 +18,7 @@ xdg-mime default baidunetdisk.desktop x-scheme-handler/baiduyunguanjia
 
 ## 合并上游与升级
 
-fork 的 `master` 保持跟随上游；扩展放在 `addons/baidu-netdisk` 分支下的独立目录。把上游更新合入该分支后，若要升级运行镜像，还要更新扩展 Dockerfile 的 `WECHAT_BASE` 到对应上游发布镜像的 digest。更新百度或 Chrome 时同步修改 URL 与 SHA-256。先用独立临时卷测试微信容器健康、浏览器启动、`baiduyunguanjia://` 唤起及下载目录写入，再替换现有实例。
+本 fork 在默认分支 `master` 维护扩展。可用 `git fetch upstream` 后运行 `git merge upstream/master`，把上游历史合入并在本地处理冲突；不要重置或强推本分支。合并后，若要升级运行镜像，还要更新扩展 Dockerfile 的 `WECHAT_BASE` 到对应上游发布镜像的 digest。更新百度或 Chrome 时同步修改 URL 与 SHA-256。先用独立临时卷测试微信容器健康、浏览器启动、`baiduyunguanjia://` 唤起及下载目录写入，再替换现有实例。
 
 ## 可选：用微软 Windows App 接入同一个桌面
 
