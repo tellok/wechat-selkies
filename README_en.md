@@ -14,7 +14,7 @@ English | [中文](README.md)
 
 Docker-based WeChat/QQ Linux client with browser access support using Selkies WebRTC technology. AI agents can now operate WeChat through the API, with an optional [WeChat agent skill](#control-wechat-through-the-api-with-an-ai-agent).
 
-> This fork has an optional AMD64 [Baidu Netdisk, Chrome, and shared-session RDP extension](addons/baidu-netdisk/README.md). The upstream default image described below is unchanged.
+> This fork has an optional AMD64 [Baidu Netdisk, Chrome, Xunlei, and shared-session RDP extension](addons/baidu-netdisk/README.md). The upstream default image described below is unchanged.
 
 ## Project Overview
 

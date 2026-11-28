@@ -18,4 +18,22 @@ RUN set -eu; \
     sed -i 's|^Exec=.*|Exec=/opt/baidunetdisk/baidunetdisk %U|' /usr/share/applications/baidunetdisk.desktop; \
     update-desktop-database /usr/share/applications; \
     rm -rf "$d" /var/lib/apt/lists/*
+ARG INSTALL_XUNLEI=true
+ARG XUNLEI_URL=https://archive.kylinos.cn/kylin/partner/pool/com.xunlei.download_1.0.0.1_amd64.deb
+ARG XUNLEI_SHA256=61044a87dbe14efcd3138c6b19fe29cd5b143838f60eeb6bc9aea2e939604726
+RUN set -eu; \
+    case "$INSTALL_XUNLEI" in \
+      true) \
+        d=$(mktemp -d); \
+        curl -fsSL --retry 3 --connect-timeout 20 --max-time 600 "$XUNLEI_URL" -o "$d/xunlei.deb"; \
+        printf '%s  %s\n' "$XUNLEI_SHA256" "$d/xunlei.deb" | sha256sum -c -; \
+        install -d "$d/home/.config" "$d/home/Desktop"; \
+        printf 'XDG_DESKTOP_DIR="%s"\n' "$d/home/Desktop" > "$d/home/.config/user-dirs.dirs"; \
+        HOME="$d/home" DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$d/xunlei.deb"; \
+        test -x /opt/apps/com.xunlei.download/files/start.sh; \
+        test ! -e /com.xunlei.download.desktop; \
+        rm -rf "$d" ;; \
+      false) ;; \
+      *) echo 'INSTALL_XUNLEI must be true or false' >&2; exit 1 ;; \
+    esac
 LABEL org.opencontainers.image.source="https://github.com/tellok/wechat-selkies"

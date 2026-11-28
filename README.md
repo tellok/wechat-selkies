@@ -14,7 +14,7 @@
 
 基于 Docker 的微信/QQ Linux 客户端，使用 Selkies WebRTC 技术提供浏览器访问支持。现已支持 AI Agent 通过 API 操作微信，并提供可安装的 [Agent Skill](#ai-agent-通过-api-操作微信)。
 
-> 这个 fork 的 AMD64 扩展可选装[百度网盘、Chrome 和同屏 RDP](addons/baidu-netdisk/README.md)。不影响下文的上游默认镜像。
+> 这个 fork 的 AMD64 扩展可选装[百度网盘、Chrome、迅雷和同屏 RDP](addons/baidu-netdisk/README.md)。不影响下文的上游默认镜像。
 
 ## 项目简介
 

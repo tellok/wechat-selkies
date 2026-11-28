@@ -2,7 +2,10 @@ name: wechat-selkies-baidu
 services:
   desktop:
     platform: linux/amd64
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_XUNLEI: "${INSTALL_XUNLEI:-true}"
     image: wechat-selkies-baidu:local
     restart: unless-stopped
     shm_size: 1gb

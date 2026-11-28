@@ -1,8 +1,10 @@
 # 百度网盘桌面扩展（AMD64）
 
-在上游 WeChat Selkies 镜像上安装百度网盘和浏览器，扩展独立维护，不改上游的 Dockerfile 或 CI。所需安装包在构建时从厂商下载并校验 SHA-256，不随仓库分发。本目录不保存账号、部署地址或用户数据。
+在上游 WeChat Selkies 镜像上安装百度网盘、Chrome 和迅雷（默认启用），扩展独立维护，不改上游的 Dockerfile 或 CI。所需安装包在构建时从厂商下载并校验 SHA-256，不随仓库分发。本目录不保存账号、部署地址或用户数据。
 
 ## 新部署或冒烟测试
+
+迅雷 `1.0.0.1` 从银河麒麟官方仓库下载并校验 SHA-256。已在 Ubuntu 26.04/amd64 验证安装、启动和普通 HTTP 文件下载；不支持浏览器唤起，未验证账号或会员功能。不需要迅雷时，可在 `.env` 设 `INSTALL_XUNLEI=false` 后重建。Firefox、GNOME Web 和 PikPak 不随这个镜像安装。
 
 在本目录运行 `sh fetch-seccomp.sh`，下载并校验 [Playwright 的 Docker seccomp 配置](https://playwright.dev/docs/docker)，让 Chrome 可以启用自身沙箱。不要换成 `seccomp=unconfined` 或给 Chrome 加 `--no-sandbox`。
 
@@ -18,7 +20,7 @@ xdg-mime default baidunetdisk.desktop x-scheme-handler/baiduyunguanjia
 
 ## 合并上游与升级
 
-本 fork 在默认分支 `master` 维护扩展。可用 `git fetch upstream` 后运行 `git merge upstream/master`，把上游历史合入并在本地处理冲突；不要重置或强推本分支。合并后，若要升级运行镜像，还要更新扩展 Dockerfile 的 `WECHAT_BASE` 到对应上游发布镜像的 digest。更新百度或 Chrome 时同步修改 URL 与 SHA-256。先用独立临时卷测试微信容器健康、浏览器启动、`baiduyunguanjia://` 唤起及下载目录写入，再替换现有实例。
+本 fork 在默认分支 `master` 维护扩展。可用 `git fetch upstream` 后运行 `git merge upstream/master`，把上游历史合入并在本地处理冲突；不要重置或强推本分支。合并后，若要升级运行镜像，还要更新扩展 Dockerfile 的 `WECHAT_BASE` 到对应上游发布镜像的 digest。更新百度、Chrome 或迅雷时同步修改 URL 与 SHA-256。先用独立临时卷测试微信容器健康、浏览器启动、`baiduyunguanjia://` 唤起及下载目录写入，再替换现有实例。
 
 ## 可选：用微软 Windows App 接入同一个桌面
 
