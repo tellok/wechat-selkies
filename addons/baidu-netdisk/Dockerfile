@@ -36,6 +36,24 @@ RUN set -eu; \
       false) ;; \
       *) echo 'INSTALL_XUNLEI must be true or false' >&2; exit 1 ;; \
     esac
+# Baidu's native GTK chooser aborts when Resolute Pixbuf's Glycin can’t
+# mount its nested sandbox with the unmodified container security profile.
+# Extract a supported Noble package into an app-private directory; nothing
+# replaces the system library and neither Chrome's nor Docker's sandbox changes.
+ARG BAIDU_PIXBUF_URL=https://security.ubuntu.com/ubuntu/pool/main/g/gdk-pixbuf/libgdk-pixbuf-2.0-0_2.42.10+dfsg-3ubuntu3.3_amd64.deb
+ARG BAIDU_PIXBUF_SHA256=de84e0d777d9c9e39148d8491338e6b8c62bc2d066867266b1643a7a725a86ba
+COPY compat/baidunetdisk /usr/local/bin/baidunetdisk
+COPY compat/install-pixbuf.sh /usr/local/libexec/install-baidu-pixbuf
+RUN set -eu; \
+    d=$(mktemp -d); \
+    curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 "$BAIDU_PIXBUF_URL" -o "$d/pixbuf.deb"; \
+    printf '%s  %s\n' "$BAIDU_PIXBUF_SHA256" "$d/pixbuf.deb" | sha256sum -c -; \
+    dpkg-deb -x "$d/pixbuf.deb" "$d/pkg"; \
+    /usr/local/libexec/install-baidu-pixbuf "$d/pkg"; \
+    sed -i 's|^Exec=.*|Exec=/usr/local/bin/baidunetdisk %U|' /usr/share/applications/baidunetdisk.desktop; \
+    update-desktop-database /usr/share/applications; \
+    rm -rf "$d" /usr/local/libexec/install-baidu-pixbuf
+
 LABEL org.opencontainers.image.source="https://github.com/tellok/wechat-selkies"
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xrdp x11vnc && \

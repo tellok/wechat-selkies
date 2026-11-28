@@ -32,3 +32,18 @@ RDP 软件和同屏配置已内置，不用第二个镜像或覆盖配置。创�
 - `cert.pem` 和 `key.pem`：RDP 的 TLS 证书和私钥，证书 SAN 应当与连接地址匹配。可用受设备信任的 CA；自签名证书应先核对其 SHA-256 指纹。
 
 同一条 `docker compose up -d --build` 就能启动网页和 RDP。默认 `ENABLE_RDP=auto`，三个文件齐全才启动 RDP；没挂这些文件时仍可用网页版。设 `ENABLE_RDP=false` 可明确关闭，设为 `true` 则要求启动时提供这些文件。Windows App 添加远程电脑后，使用独立用户 `selkies-rdp` 登录，可用 `RDP_USERNAME` 自定义。账号名不能与镜像已有账号重名。RDP 账户不提供 shell，且不共用网页密码。更换密码哈希或证书后重启此服务。此方案共享窗口和键鼠，不承诺音频、磁盘重定向或剪贴板与网页版相同。
+
+### Baidu download-directory picker
+
+The pinned Ubuntu 26.04 base uses sandboxed Glycin for GTK icons. Nested
+Bubblewrap mounts fail with this image's container profile, making Baidu's
+Electron 22 GTK directory chooser abort while loading icons. The Baidu
+desktop and protocol launcher use an app-private, checksum-pinned Ubuntu
+24.04 Pixbuf and SVG loader instead. The image does not downgrade the system
+GTK libraries, change Docker seccomp, or change Chrome's sandbox.
+
+Use the Baidu menu entry or run /usr/local/bin/baidunetdisk (launching the
+binary directly from /opt/baidunetdisk bypasses the compatibility wrapper).
+When updating the Noble security build, update the package URL and SHA256
+together from the official Ubuntu package index. Keep the private workaround
+only while the affected Baidu/base combination still needs it.

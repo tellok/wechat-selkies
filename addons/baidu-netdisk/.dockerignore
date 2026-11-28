@@ -4,3 +4,6 @@
 !rdp/entrypoint.sh
 !container/
 !container/set-web-auth.py
+!compat/
+!compat/baidunetdisk
+!compat/install-pixbuf.sh
