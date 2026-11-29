@@ -713,3 +713,238 @@ index 77cd992..75e5245 100644
 
          // Drive the clipboard connection-lifecycle teardown: clear the Ready
          // latch, drop per-connection state, and release any local clipboard
+diff --git a/src/egfx/handler.rs b/src/egfx/handler.rs
+index 4bc67f4..03a91cb 100644
+--- a/src/egfx/handler.rs
++++ b/src/egfx/handler.rs
+@@ -86,6 +86,9 @@ pub struct LamcoGraphicsHandler {
+     /// Negotiated capability set (stored for reference)
+     negotiated_caps: std::sync::RwLock<Option<CapabilitySet>>,
+ 
++    // Fresh advertisements may replace the capability set mid-session.
++    client_avc_versions: Vec<std::mem::Discriminant<CapabilitySet>>,
++
+     /// Shared state for cross-task synchronization with EgfxFrameSender
+     ///
+     /// When set, callbacks update this state so the display handler can
+@@ -120,6 +123,50 @@ pub struct LamcoGraphicsHandler {
+     health_reporter: Option<crate::health::HealthReporter>,
+ }
+ 
++fn avc_disabled(negotiated: &CapabilitySet) -> bool {
++    match negotiated {
++        CapabilitySet::V10 { flags } | CapabilitySet::V10_2 { flags } => {
++            flags.contains(CapabilitiesV10Flags::AVC_DISABLED)
++        }
++        CapabilitySet::V10_3 { flags } => flags.contains(CapabilitiesV103Flags::AVC_DISABLED),
++        CapabilitySet::V10_4 { flags }
++        | CapabilitySet::V10_5 { flags }
++        | CapabilitySet::V10_6 { flags }
++        | CapabilitySet::V10_6Err { flags } => {
++            flags.contains(CapabilitiesV104Flags::AVC_DISABLED)
++        }
++        CapabilitySet::V10_7 { flags } => flags.contains(CapabilitiesV107Flags::AVC_DISABLED),
++        _ => false,
++    }
++}
++
++fn avc_support(negotiated: &CapabilitySet) -> (bool, bool) {
++    if avc_disabled(negotiated) {
++        return (false, false);
++    }
++    match negotiated {
++        CapabilitySet::V8_1 { flags, .. } => {
++            // V8.1: AVC420 only, no AVC444 support
++            let has_avc420 = flags.contains(CapabilitiesV81Flags::AVC420_ENABLED);
++            (has_avc420, false)
++        }
++        // V10+ with AVC420 implies AVC444v2 support
++        CapabilitySet::V10 { .. }
++        | CapabilitySet::V10_1
++        | CapabilitySet::V10_2 { .. }
++        | CapabilitySet::V10_3 { .. }
++        | CapabilitySet::V10_4 { .. }
++        | CapabilitySet::V10_5 { .. }
++        | CapabilitySet::V10_6 { .. }
++        | CapabilitySet::V10_7 { .. } => {
++            // V10+: Both AVC420 and AVC444v2 are implied by client capability
++            (true, true)
++        }
++        // V8 and earlier don't support AVC
++        _ => (false, false),
++    }
++}
++
+ impl LamcoGraphicsHandler {
+     pub fn new(width: u16, height: u16) -> Self {
+         Self {
+@@ -132,6 +179,7 @@ impl LamcoGraphicsHandler {
+             has_surface: AtomicBool::new(false),
+             primary_surface_id: AtomicU16::new(0),
+             negotiated_caps: std::sync::RwLock::new(None),
++            client_avc_versions: Vec::new(),
+             shared_state: None,
+             force_avc420_only: false,
+             max_frames_in_flight: 3,
+@@ -152,6 +200,7 @@ impl LamcoGraphicsHandler {
+             has_surface: AtomicBool::new(false),
+             primary_surface_id: AtomicU16::new(0),
+             negotiated_caps: std::sync::RwLock::new(None),
++            client_avc_versions: Vec::new(),
+             shared_state: None,
+             force_avc420_only,
+             max_frames_in_flight: 3,
+@@ -173,6 +222,7 @@ impl LamcoGraphicsHandler {
+             primary_surface_id: AtomicU16::new(0),
+             force_avc420_only: false,
+             negotiated_caps: std::sync::RwLock::new(None),
++            client_avc_versions: Vec::new(),
+             shared_state: Some(Arc::new(shared_state)),
+             max_frames_in_flight: 3,
+             metrics: None,
+@@ -215,6 +265,7 @@ impl LamcoGraphicsHandler {
+             primary_surface_id: AtomicU16::new(0),
+             force_avc420_only,
+             negotiated_caps: std::sync::RwLock::new(None),
++            client_avc_versions: Vec::new(),
+             shared_state: Some(shared_state),
+             max_frames_in_flight,
+             metrics: None,
+@@ -341,6 +392,12 @@ impl GraphicsPipelineHandler for LamcoGraphicsHandler {
+         } else {
+             info!("EGFX: Client advertised {} capability sets", pdu.0.len());
+         }
++        self.client_avc_versions = pdu.0.iter()
++            .filter_map(|raw| raw.parsed().ok().flatten())
++            .filter(|cap| avc_support(cap).0)
++            .map(|cap| std::mem::discriminant(&cap))
++            .collect();
++        info!("EGFX: {} advertised capability sets allow H.264", self.client_avc_versions.len());
+         for (i, cap) in pdu.0.iter().enumerate() {
+             debug!("EGFX CAP-ADV[{}]: {:?}", i, cap);
+         }
+@@ -354,34 +411,7 @@ impl GraphicsPipelineHandler for LamcoGraphicsHandler {
+             *guard = Some(negotiated.clone());
+         }
+ 
+-        // Check for AVC420 and AVC444 support based on capability version
+-        //
+-        // Per MS-RDPEGFX Section 2.2.3.10 (RDPGFX_CAPSET_VERSION10):
+-        // - V8.1 with AVC420_ENABLED → AVC420 only (4:2:0 chroma)
+-        // - V10+ with AVC420_ENABLED → AVC420 AND AVC444v2 (4:4:4 chroma via dual-stream)
+-        //
+-        // AVC444v2 provides superior text/UI rendering through full chroma resolution.
+-        let (avc420, avc444) = match negotiated {
+-            CapabilitySet::V8_1 { flags, .. } => {
+-                // V8.1: AVC420 only, no AVC444 support
+-                let has_avc420 = flags.contains(CapabilitiesV81Flags::AVC420_ENABLED);
+-                (has_avc420, false)
+-            }
+-            // V10+ with AVC420 implies AVC444v2 support
+-            CapabilitySet::V10 { .. }
+-            | CapabilitySet::V10_1
+-            | CapabilitySet::V10_2 { .. }
+-            | CapabilitySet::V10_3 { .. }
+-            | CapabilitySet::V10_4 { .. }
+-            | CapabilitySet::V10_5 { .. }
+-            | CapabilitySet::V10_6 { .. }
+-            | CapabilitySet::V10_7 { .. } => {
+-                // V10+: Both AVC420 and AVC444v2 are implied by client capability
+-                (true, true)
+-            }
+-            // V8 and earlier don't support AVC
+-            _ => (false, false),
+-        };
++        let (avc420, avc444) = avc_support(negotiated);
+ 
+         // Platform quirk: force AVC420 when ForceAvc420 is active.
+         // AVC444 works on most platforms but has known issues on some
+@@ -396,25 +426,8 @@ impl GraphicsPipelineHandler for LamcoGraphicsHandler {
+             avc444
+         };
+ 
+-        // Client-requested AVC disable, independent of the avc420/avc444
+-        // codec selection above: V10.1 carries no flags at all (unit
+-        // variant) and V8/V8.1 have no AVC_DISABLED concept, so both report
+-        // false here. All other V10.x variants use one of four flag types
+-        // that each define the same bit (0x20).
+-        let needs_android_pointer_updates = match negotiated {
+-            CapabilitySet::V10 { flags } | CapabilitySet::V10_2 { flags } => {
+-                flags.contains(CapabilitiesV10Flags::AVC_DISABLED)
+-            }
+-            CapabilitySet::V10_3 { flags } => flags.contains(CapabilitiesV103Flags::AVC_DISABLED),
+-            CapabilitySet::V10_4 { flags }
+-            | CapabilitySet::V10_5 { flags }
+-            | CapabilitySet::V10_6 { flags }
+-            | CapabilitySet::V10_6Err { flags } => {
+-                flags.contains(CapabilitiesV104Flags::AVC_DISABLED)
+-            }
+-            CapabilitySet::V10_7 { flags } => flags.contains(CapabilitiesV107Flags::AVC_DISABLED),
+-            _ => false,
+-        };
++        // Preserve the pointer quirk independently of graphics codec selection.
++        let needs_android_pointer_updates = avc_disabled(negotiated);
+         if needs_android_pointer_updates {
+             info!(
+                 "EGFX: client negotiated AVC_DISABLED — applying Android RD Client pointer quirks"
+@@ -614,9 +627,9 @@ impl GraphicsPipelineHandler for LamcoGraphicsHandler {
+             CapabilitiesV107Flags,
+         };
+ 
+-        // Prefer highest V10.x version for best features (all V10+ support AVC420)
+-        // Fall back to V8.1 for older clients that explicitly enable AVC420
+-        vec![
++        // IronRDP ranks versions after this callback. Limit its choices to
++        // advertised AVC-capable versions when there is an overlap.
++        let supported = vec![
+             CapabilitySet::V10_7 {
+                 flags: CapabilitiesV107Flags::SMALL_CACHE,
+             },
+@@ -646,7 +659,15 @@ impl GraphicsPipelineHandler for LamcoGraphicsHandler {
+             CapabilitySet::V8 {
+                 flags: CapabilitiesV8Flags::SMALL_CACHE,
+             },
+-        ]
++        ];
++        let hardware_candidates: Vec<_> = supported.iter()
++            .filter(|cap| {
++                avc_support(cap).0
++                    && self.client_avc_versions.contains(&std::mem::discriminant(*cap))
++            })
++            .cloned()
++            .collect();
++        if hardware_candidates.is_empty() { supported } else { hardware_candidates }
+     }
+ }
+ 
+@@ -719,9 +740,30 @@ mod tests {
+                 handler.needs_android_pointer_updates(),
+                 "{negotiated:?} should have set needs_android_pointer_updates"
+             );
++            assert!(!handler.client_supports_avc420(), "{negotiated:?} must not be sent H.264");
+         }
+     }
+ 
++    #[test]
++    fn prefers_advertised_avc_over_newer_disabled_version() {
++        let mut handler = LamcoGraphicsHandler::new(744, 1388);
++        let disabled = CapabilitySet::V10_4 {
++            flags: CapabilitiesV104Flags::AVC_DISABLED,
++        };
++        let hw = CapabilitySet::V8_1 {
++            flags: CapabilitiesV81Flags::AVC420_ENABLED,
++        };
++        handler.capabilities_advertise(&CapabilitiesAdvertisePdu::from_typed(&[
++            disabled.clone(), hw,
++        ]));
++        let choices = handler.preferred_capabilities();
++        assert!(matches!(choices.as_slice(), [CapabilitySet::V8_1 { .. }]));
++
++        // A new advertisement clears the former AVC support.
++        handler.capabilities_advertise(&CapabilitiesAdvertisePdu::from_typed(&[disabled]));
++        assert!(handler.client_avc_versions.is_empty());
++    }
++
+     #[test]
+     fn without_avc_disabled_flag_no_android_quirk_is_applied() {
+         let cases = [
