@@ -85,6 +85,7 @@ def web_args(size):
         "--wayland-host-display=" + os.environ["WAYLAND_DISPLAY"],
         "--wm=false", "--desktop=false", "--second-screen=false",
         "--encoder=h264enc", "--use-cpu=false",
+        "--use-browser-cursors=" + os.environ.get("SELKIES_USE_BROWSER_CURSORS", "false"),
         "--enable-resize=" + ("true" if size is None else "false"),
         "--manual-resolution=" + ("false" if size is None else "true"),
     ]

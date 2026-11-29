@@ -9,6 +9,9 @@ in this repository, its build args, or the image. Use a strong password.
 
 - The shared desktop has a bottom panel. Click **应用** (or press Super+D)
   to open the app menu and click a task button to switch to that window.
+- Web CSS cursor rendering defaults to off. Viewers can still change the
+  cursor mode in Screen Settings. Set `SELKIES_USE_BROWSER_CURSORS=true`
+  to override the image default.
 - With no RDP session, the browser drives the real desktop size.
 - Once the authenticated RDP session opens, its requested size controls the
   desktop. Browser resizes cannot override it.
