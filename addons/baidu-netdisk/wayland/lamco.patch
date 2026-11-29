@@ -644,7 +644,7 @@ new file mode 100644
 index 0000000..a8dcc8c
 --- /dev/null
 +++ b/src/egfx/mobile_progressive.rs
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,113 @@
 +//! CPU-only EGFX compatibility path for clients that do not accept AVC.
 +use ironrdp_graphics::progressive::{encode_first_pass, rgba_to_ycbcr};
 +use ironrdp_pdu::codecs::rfx::RfxRectangle;
@@ -677,7 +677,11 @@ index 0000000..a8dcc8c
 +    {
 +        return Err("Invalid Progressive frame geometry or stride".into());
 +    }
-+    let quant = ComponentCodecQuant::LOSSLESS;
++    // Base value 6 is unity (2^(6 - 6)); zero means no *extra* progressive
++    // quantization. FreeRDP rejects zero in the base table on the wire.
++    let base_quant = ComponentCodecQuant {
++        ll3: 6, hl3: 6, lh3: 6, hh3: 6, hl2: 6, lh2: 6, hh2: 6, hl1: 6, lh1: 6, hh1: 6,
++    };
 +    let nx = w.div_ceil(TILE);
 +    let ny = h.div_ceil(TILE);
 +    let mut data = Vec::with_capacity(nx * ny);
@@ -701,7 +705,7 @@ index 0000000..a8dcc8c
 +            rgba_to_ycbcr(&rgba, &mut y, &mut cb, &mut cr);
 +            let mut channels = [Vec::new(), Vec::new(), Vec::new()];
 +            for (input, output) in [&mut y, &mut cb, &mut cr].into_iter().zip(&mut channels) {
-+                let n = encode_first_pass(input, &mut scratch, &quant, &quant, false)
++                let n = encode_first_pass(input, &mut scratch, &base_quant, &ComponentCodecQuant::LOSSLESS, false)
 +                    .map_err(|e| format!("RemoteFX component encode failed: {e:?}"))?;
 +                output.extend_from_slice(&scratch[..n]);
 +            }
@@ -724,7 +728,7 @@ index 0000000..a8dcc8c
 +        ProgressiveBlock::Region(ProgressiveRegion {
 +            tile_size: TILE as u8,
 +            rects: vec![RfxRectangle { x: 0, y: 0, width: w as u16, height: h as u16 }],
-+            quant_vals: vec![quant], quant_prog_vals: Vec::new(), flags: 0, tiles,
++            quant_vals: vec![base_quant], quant_prog_vals: Vec::new(), flags: 0, tiles,
 +        }),
 +        ProgressiveBlock::FrameEnd(ProgressiveFrameEndPdu),
 +    ]);
