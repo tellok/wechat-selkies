@@ -101,13 +101,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends sway swaybg fuz
     libfuse3-4 libpam0g libcrypt1 libva-drm2 libpipewire-0.3-0t64 libxkbcommon0 \
     intel-media-va-driver-non-free vainfo && rm -rf /var/lib/apt/lists/*
 FROM shared-wayland-deps AS shared-wayland
+RUN apt-get update && apt-get install -y --no-install-recommends waybar hicolor-icon-theme && \
+    rm -rf /var/lib/apt/lists/*
 ARG SOURCE_REVISION=unverified
 LABEL org.opencontainers.image.revision="$SOURCE_REVISION"
 COPY --from=lamco-build /build/lamco-rdp-server /usr/local/bin/
 COPY --from=lamco-build /source/LICENSE /usr/share/doc/lamco-rdp-server/COPYRIGHT
 COPY --from=lamco-build /build/selkies-shared-pam /usr/local/libexec/
 COPY --from=lamco-build /build/lamco.toml /etc/selkies-shared/
-COPY wayland/sway.conf /etc/selkies-shared/
+COPY wayland/sway.conf wayland/waybar.json wayland/waybar.css /etc/selkies-shared/
 COPY wayland/lamco.pam /etc/pam.d/lamco-rdp-server
 COPY wayland/start /usr/local/bin/selkies-shared-start
 COPY wayland/prepare /usr/local/sbin/selkies-shared-prepare

@@ -1,0 +1,25 @@
+{
+  "layer": "top",
+  "position": "bottom",
+  "height": 34,
+  "spacing": 5,
+  "exclusive": true,
+  "modules-left": ["custom/apps"],
+  "modules-center": ["wlr/taskbar"],
+  "modules-right": ["clock"],
+  "custom/apps": {
+    "format": "▦  应用",
+    "tooltip": false,
+    "on-click": "fuzzel"
+  },
+  "wlr/taskbar": {
+    "format": "{icon} {title}",
+    "icon-size": 18,
+    "tooltip-format": "{title}",
+    "on-click": "activate"
+  },
+  "clock": {
+    "format": "{:%H:%M}",
+    "tooltip-format": "{:%Y-%m-%d}"
+  }
+}

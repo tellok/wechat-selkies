@@ -17,3 +17,5 @@
 !wayland/session.py
 !wayland/start
 !wayland/sway.conf
+!wayland/waybar.json
+!wayland/waybar.css

@@ -7,6 +7,8 @@ RDP listener requires PAM credentials over TLS; use the existing read-only
 `rdp-secret/{password.sha512,cert.pem,key.pem}` mount. No credentials belong
 in this repository, its build args, or the image. Use a strong password.
 
+- The shared desktop has a bottom panel. Click **应用** (or press Super+D)
+  to open the app menu and click a task button to switch to that window.
 - With no RDP session, the browser drives the real desktop size.
 - Once the authenticated RDP session opens, its requested size controls the
   desktop. Browser resizes cannot override it.
