@@ -842,15 +842,16 @@ index 53bdf0b..07d14c9 100644
              info!(
                  "EGFX desktop dimensions set: {}x{} (actual)",
                  frame_width, frame_height
-@@ -1426,6 +1464,7 @@ impl LamcoDisplayHandler {
+@@ -1426,6 +1464,8 @@ impl LamcoDisplayHandler {
              // NOTE: These are reset when egfx_needs_init transitions from true to false
              let mut video_encoder: Option<VideoEncoder> = None;
              let mut egfx_sender: Option<EgfxFrameSender> = None;
 +            let mut progressive_frame_index = 0u32;
++            let mut last_progressive_send: Option<std::time::Instant> = None;
              // AVC444 vs AVC420 determined by VideoEncoder enum variant match, not a flag
  
              // Force first frame after initialization - bypasses damage detection
-@@ -1566,11 +1605,18 @@ impl LamcoDisplayHandler {
+@@ -1566,11 +1606,18 @@ impl LamcoDisplayHandler {
              // FastPath bitmap only. Without this, clients without DVC get zero frames.
              let egfx_timeout = std::time::Duration::from_secs(5);
              let mut egfx_gate_bypassed = false;
@@ -869,7 +870,7 @@ index 53bdf0b..07d14c9 100644
              let zero_frame_threshold = std::time::Duration::from_secs(10);
  
              // === PTS INTERVAL TRACKING ===
-@@ -1647,7 +1693,10 @@ impl LamcoDisplayHandler {
+@@ -1647,7 +1694,10 @@ impl LamcoDisplayHandler {
  
                  // === CLIENT-INITIATED RESIZE ===
                  // Check for pending resize requests. Coalesce: drain all pending and use the last.
@@ -881,7 +882,7 @@ index 53bdf0b..07d14c9 100644
                      let mut latest_resize: Option<ResizeRequest> = None;
                      while let Ok(req) = rx.try_recv() {
                          latest_resize = Some(req);
-@@ -1656,6 +1705,13 @@ impl LamcoDisplayHandler {
+@@ -1656,6 +1706,13 @@ impl LamcoDisplayHandler {
                      if let Some(req) = latest_resize {
                          info!("Processing client resize: {}x{}", req.width, req.height);
  
@@ -895,7 +896,7 @@ index 53bdf0b..07d14c9 100644
                          // On wlroots-family compositors, drive a real output mode
                          // change so the source output physically matches the
                          // client's requested resolution rather than only
-@@ -1673,15 +1729,25 @@ impl LamcoDisplayHandler {
+@@ -1673,15 +1730,25 @@ impl LamcoDisplayHandler {
                                  i32::from(req.height),
                                  0,
                              ) {
@@ -925,7 +926,7 @@ index 53bdf0b..07d14c9 100644
                              // Direct frame channel (portal-generic): the capture
                              // resolution follows the compositor output. The only
                              // real resize is the wlroots output-mode change
-@@ -2002,6 +2068,8 @@ impl LamcoDisplayHandler {
+@@ -2002,6 +2069,8 @@ impl LamcoDisplayHandler {
                              .client_active
                              .load(std::sync::atomic::Ordering::Relaxed);
                          if !client_now_active {
@@ -934,7 +935,7 @@ index 53bdf0b..07d14c9 100644
                              was_client_active = false;
                              tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
                              continue;
-@@ -2016,6 +2084,7 @@ impl LamcoDisplayHandler {
+@@ -2016,6 +2085,7 @@ impl LamcoDisplayHandler {
                              was_client_active = true;
                              session_start = std::time::Instant::now();
                              egfx_gate_bypassed = false;
@@ -942,7 +943,7 @@ index 53bdf0b..07d14c9 100644
                              first_frame_received = false;
                              zero_frame_reported = false;
                              frames_sent = 0;
-@@ -2176,6 +2245,7 @@ impl LamcoDisplayHandler {
+@@ -2176,6 +2246,7 @@ impl LamcoDisplayHandler {
                              was_client_active = true;
                              session_start = std::time::Instant::now();
                              egfx_gate_bypassed = false;
@@ -950,7 +951,7 @@ index 53bdf0b..07d14c9 100644
                              first_frame_received = false;
                              zero_frame_reported = false;
                              frames_sent = 0;
-@@ -2343,6 +2413,41 @@ impl LamcoDisplayHandler {
+@@ -2343,6 +2414,41 @@ impl LamcoDisplayHandler {
                      };
                  }
  
@@ -992,7 +993,7 @@ index 53bdf0b..07d14c9 100644
                  handler
                      .process_cursor_update(frame.meta.cursor.clone(), frame.monitor_index)
                      .await;
-@@ -2595,6 +2700,14 @@ impl LamcoDisplayHandler {
+@@ -2595,6 +2701,14 @@ impl LamcoDisplayHandler {
  
                  let is_avc = !egfx_gate_bypassed && handler.is_avc_supported().await;
                  let is_egfx = !egfx_gate_bypassed && handler.is_egfx_ready().await;
@@ -1007,7 +1008,7 @@ index 53bdf0b..07d14c9 100644
                  if needs_init && !is_avc && !is_egfx {
                      // Non-EGFX client: clear flag, no EGFX setup needed
                      handler
-@@ -2845,6 +2958,15 @@ impl LamcoDisplayHandler {
+@@ -2845,6 +2959,15 @@ impl LamcoDisplayHandler {
                          }
                          drop(encoder_diagnostics);
  
@@ -1023,7 +1024,7 @@ index 53bdf0b..07d14c9 100644
                          // Create EGFX surface regardless of encoder availability.
                          // Once EGFX is negotiated, ALL frames go through WireToSurface1.
                          // With an encoder: AVC420/AVC444 codec. Without: Uncompressed.
-@@ -3437,69 +3559,59 @@ impl LamcoDisplayHandler {
+@@ -3437,69 +3560,62 @@ impl LamcoDisplayHandler {
                          }
                          continue;
                      }
@@ -1050,6 +1051,7 @@ index 53bdf0b..07d14c9 100644
                              .await
                          {
 +                            progressive_frame_index = 0;
++                            last_progressive_send = None;
                              egfx_sender = Some(sender);
 -                            handler
 -                                .egfx_needs_init
@@ -1066,9 +1068,10 @@ index 53bdf0b..07d14c9 100644
 -                            lamco_pipewire::FrameBuffer::Memory(data) => data,
 -                            lamco_pipewire::FrameBuffer::DmaBuf(_) => {
 -                                trace!("Skipping DMA-BUF frame in uncompressed path");
-+                        // Rate-limit initial full-frame CPU encoding; never cap the AVC path.
-+                        if progressive_frame_index != 0
-+                            && last_frame_time.elapsed() < std::time::Duration::from_millis(100)
++                        // Capture refreshes last_frame_time on every input frame. Throttle
++                        // from the last successful Progressive send, not the capture clock.
++                        if last_progressive_send.is_some_and(|sent|
++                            sent.elapsed() < std::time::Duration::from_millis(100))
 +                        {
 +                            continue;
 +                        }
@@ -1098,6 +1101,7 @@ index 53bdf0b..07d14c9 100644
 +                        match sender.send_progressive_frame(payload, timestamp_ms).await {
                              Ok(frame_id) => {
 +                                progressive_frame_index = progressive_frame_index.wrapping_add(1);
++                                last_progressive_send = Some(std::time::Instant::now());
                                  egfx_frames_sent += 1;
                                  last_frame_time = std::time::Instant::now();
                                  if !first_frame_received {
@@ -1120,7 +1124,7 @@ index 53bdf0b..07d14c9 100644
                                  frames_dropped += 1;
                              }
                          }
-@@ -3867,6 +3979,21 @@ impl RdpServerDisplay for LamcoDisplayHandler {
+@@ -3867,6 +3983,21 @@ impl RdpServerDisplay for LamcoDisplayHandler {
          *size
      }
  
@@ -1142,7 +1146,7 @@ index 53bdf0b..07d14c9 100644
      /// Called once per connection to establish the update stream.
      /// If a previous connection consumed the receiver, we create a fresh channel
      /// to allow reconnection without requiring server restart.
-@@ -3875,6 +4002,11 @@ impl RdpServerDisplay for LamcoDisplayHandler {
+@@ -3875,6 +4006,11 @@ impl RdpServerDisplay for LamcoDisplayHandler {
          reason = "mutex poisoning is unrecoverable; receiver guaranteed after reset"
      )]
      async fn updates(&mut self) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
@@ -1154,7 +1158,7 @@ index 53bdf0b..07d14c9 100644
          let mut receiver_option = self.update_receiver.lock().await;
  
          // If receiver was already taken by a previous connection, create a new channel
-@@ -4005,6 +4137,16 @@ impl RdpServerDisplay for LamcoDisplayHandler {
+@@ -4005,6 +4141,16 @@ impl RdpServerDisplay for LamcoDisplayHandler {
  
          // Gate 2: apply MS-RDPEDISP constraints (even width, 200-8192 clamping)
          let (w, h) = MonitorLayoutEntry::adjust_display_size(raw_w, raw_h);
